@@ -1,4 +1,5 @@
 import { FormEvent, useState } from 'react';
+import { Navigate } from 'react-router-dom';
 import { useAuth } from '../auth';
 import Button from '../components/Button';
 import { Input, Field } from '../components/Field';
@@ -13,23 +14,26 @@ const DEMO_ACCOUNTS = [
 ];
 
 export default function Login() {
-  const { login } = useAuth();
+  const { user, loading, login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  // An authenticated user never needs to see the login screen.
+  if (!loading && user) return <Navigate to="/" replace />;
 
   const submit = async (e: FormEvent, creds?: { email: string; password: string }) => {
     e.preventDefault();
     setError(null);
-    setLoading(true);
+    setBusy(true);
     try {
       closeSocket();
       await login(creds?.email ?? email, creds?.password ?? password);
     } catch (err) {
       setError((err as Error).message || 'Login failed');
     } finally {
-      setLoading(false);
+      setBusy(false);
     }
   };
 
@@ -52,13 +56,13 @@ export default function Login() {
             <Input type="password" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </Field>
           {error && <div className="field" style={{ color: 'var(--danger)', fontSize: 12.5, fontWeight: 500 }}>{error}</div>}
-          <Button variant="primary" block type="submit" loading={loading} style={{ marginTop: 8 }}>Log in</Button>
+          <Button variant="primary" block type="submit" loading={busy} style={{ marginTop: 8 }}>Log in</Button>
         </form>
 
         <div className="demo-accounts">
           <div className="demo-title">Demo accounts (seeded database)</div>
           {DEMO_ACCOUNTS.map((a) => (
-            <button key={a.email} className="demo-account-btn" disabled={loading}
+            <button key={a.email} className="demo-account-btn" disabled={busy}
               onClick={(e) => submit(e, { email: a.email, password: 'password123' })}>
               <Icons.user />
               <span>

@@ -7,6 +7,7 @@ import { createApp } from './app';
 import { env } from './env';
 import { prisma } from './db';
 import { setUserEmitter } from './services/notifications.service';
+import { setRealtimeEmitters } from './services/realtime.service';
 import { registerSocketHandlers } from './sockets';
 import { startDeadlineScanner } from './services/deadlineScanner.service';
 
@@ -45,6 +46,10 @@ async function main(): Promise<void> {
   setUserEmitter((userId, event, payload) => {
     io.to(`user:${userId}`).emit(event, payload);
   });
+  setRealtimeEmitters(
+    (userId, event, payload) => io.to(`user:${userId}`).emit(event, payload),
+    (taskId, event, payload) => io.to(`task:${taskId}`).emit(event, payload)
+  );
 
   startDeadlineScanner().catch((e) => console.error('[deadlineScanner] failed to start', e));
 

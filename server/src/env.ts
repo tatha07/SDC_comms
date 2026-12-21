@@ -1,4 +1,8 @@
-import 'dotenv/config';
+import { config as loadEnv } from 'dotenv';
+import path from 'node:path';
+
+// Explicit path: a stray parent-directory .env must never win over server/.env.
+loadEnv({ path: path.join(__dirname, '../.env') });
 
 function required(name: string, fallback?: string): string {
   const v = process.env[name] ?? fallback;

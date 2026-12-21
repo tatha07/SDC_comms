@@ -85,7 +85,7 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 
 ### Departments / users / tags
 - `GET /departments` → `{departments: Department[]}` (Department = {id, name, slug, description, _count?{tasks, users}})
-- `GET /users?departmentId=` → leadership only → `{users: UserDTO[]}` (no passwordHash)
+- `GET /users?departmentId=` → any authenticated user (club roster, no secrets) → `{users: UserDTO[]}` (no passwordHash)
 - `GET /tags` → `{tags: Tag[]}`
 - `POST /tags` leadership only `{name, color?}` → Tag
 
@@ -102,7 +102,8 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 - `DELETE /tasks/:id/assignees/:userId` creator only (cannot remove coordinator unless coordinatorId cleared first)
 - `PUT /tasks/:id/coordinator` creator only `{coordinatorId | null}` (must be active assignee when non-null)
 - `POST /tasks/:id/reject` self-assignee, not coordinator, not already rejected; their subtasks become unassigned; `{reason}` (min 3 chars) → assignment REJECTED, notify creator+coordinator, activity log
-- `POST /tasks/:id/submit` (submit for final review) coordinator, or any active assignee when task has no subtasks; requires status IN_PROGRESS/CHANGES_REQUESTED and (all subtasks ACCEPTED | all ACTIVE assignments SUBMITTED) → UNDER_REVIEW, notify creator
+- `POST /tasks/:id/submit-assignment` — assignee marks their OWN assignment complete (ACTIVE → SUBMITTED, notify creator; triggers the auto-review rule below). Only for tasks WITHOUT subtasks (with subtasks, members submit subtasks instead).
+- `POST /tasks/:id/submit` (submit for final review) coordinator only; requires status IN_PROGRESS/CHANGES_REQUESTED and every subtask ACCEPTED (no unassigned subtasks) → UNDER_REVIEW, notify creator + activity + `task:update` socket event. (When a task has no subtasks the transition to UNDER_REVIEW happens automatically when every ACTIVE assignment is SUBMITTED — no manual submit needed.)
 - `POST /tasks/:id/approve` creator only, UNDER_REVIEW → COMPLETED, notify participants
 - `POST /tasks/:id/request-changes` creator only, UNDER_REVIEW → CHANGES_REQUESTED `{note}` (notify participants; note also stored as activity)
 - `GET /tasks/:id/activity` → `{activity: {id, type, detail, actorName?, createdAt}[]}`

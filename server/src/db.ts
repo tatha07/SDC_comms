@@ -1,3 +1,9 @@
+// Load .env (explicit path — never rely on dotenv's upward search) BEFORE instantiating
+// the client: module import order is not guaranteed and a parent-dir .env must not win.
+import { config as loadEnv } from 'dotenv';
+import path from 'node:path';
+loadEnv({ path: path.join(__dirname, '../.env') });
+
 import { env } from './env';
 
 // Both generated clients export an identical PrismaClient (the schemas only differ by

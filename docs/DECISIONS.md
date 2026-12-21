@@ -46,5 +46,13 @@ sensible behaviour and documented it here so the product owner can change it lat
     tests therefore need no Postgres server; production setup uses Postgres per README.
 15. **Sessions** — signed stateless cookie (cookie-session), sameSite=lax, httpOnly.
     Mutations require JSON content-type; CSRF surface is minimal and documented.
-16. **Deleting a task** hard-deletes it with all subtasks, assignments, messages and
+16. **Auto-review for subtask-less tasks** — when every ACTIVE (non-rejected) assignment is
+    SUBMITTED the task moves to UNDER_REVIEW automatically; tasks WITH subtasks always require the
+    coordinator's explicit "Submit for review" (all subtasks ACCEPTED). Members mark their own work
+    complete via `POST /tasks/:id/submit-assignment` on subtask-less tasks.
+17. **Parent-level request-changes on subtask-less tasks** resets SUBMITTED assignments back to
+    ACTIVE so members can rework and resubmit; subtask states are never force-reset (see #4).
+18. **Tasks can link to a project of the same department** at creation or later (creator-only
+    patch); the projects feature is grouping + milestones only.
+19. **Deleting a task** hard-deletes it with all subtasks, assignments, messages and
     activity (confirmation dialog in the UI). No archive in V1.
