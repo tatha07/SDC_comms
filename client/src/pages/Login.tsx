@@ -1,0 +1,75 @@
+import { FormEvent, useState } from 'react';
+import { useAuth } from '../auth';
+import Button from '../components/Button';
+import { Input, Field } from '../components/Field';
+import { Icons } from '../components/icons';
+import { getSocket, closeSocket } from '../socket';
+
+const DEMO_ACCOUNTS = [
+  { email: 'management@sdc.dev', label: 'Club Management', desc: 'sees everything, club-wide' },
+  { email: 'tech.lead@sdc.dev', label: 'Tech Lead', desc: 'dept-scoped leadership' },
+  { email: 'tech.colead@sdc.dev', label: 'Tech Co-Lead', desc: 'same powers as lead' },
+  { email: 'arjun@sdc.dev', label: 'Arjun (Member)', desc: 'task assignee + coordinator' },
+];
+
+export default function Login() {
+  const { login } = useAuth();
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const submit = async (e: FormEvent, creds?: { email: string; password: string }) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      closeSocket();
+      await login(creds?.email ?? email, creds?.password ?? password);
+    } catch (err) {
+      setError((err as Error).message || 'Login failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="login-page">
+      <div className="login-card">
+        <div className="brand" style={{ marginBottom: 24 }}>
+          <div className="brand-mark" style={{ width: 40, height: 40, fontSize: 18, borderRadius: 10 }}>S</div>
+          <div>
+            <div className="brand-name" style={{ fontSize: 17 }}>SDC Workspace</div>
+            <div className="brand-sub">Software Development Club</div>
+          </div>
+        </div>
+
+        <form onSubmit={submit}>
+          <Field label="Email">
+            <Input type="email" placeholder="you@sdc.dev" value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
+          </Field>
+          <Field label="Password">
+            <Input type="password" placeholder="••••••••" value={password} onChange={(e) => setPassword(e.target.value)} required />
+          </Field>
+          {error && <div className="field" style={{ color: 'var(--danger)', fontSize: 12.5, fontWeight: 500 }}>{error}</div>}
+          <Button variant="primary" block type="submit" loading={loading} style={{ marginTop: 8 }}>Log in</Button>
+        </form>
+
+        <div className="demo-accounts">
+          <div className="demo-title">Demo accounts (seeded database)</div>
+          {DEMO_ACCOUNTS.map((a) => (
+            <button key={a.email} className="demo-account-btn" disabled={loading}
+              onClick={(e) => submit(e, { email: a.email, password: 'password123' })}>
+              <Icons.user />
+              <span>
+                <div style={{ fontWeight: 600 }}>{a.label}</div>
+                <div className="muted small">{a.email} · {a.desc}</div>
+              </span>
+              <span className="demo-role">password123</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

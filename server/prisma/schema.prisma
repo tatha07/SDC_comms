@@ -1,0 +1,236 @@
+// SDC Workspace — Prisma schema (PostgreSQL is the product provider).
+// NOTE: status/role values are plain Strings validated at the application layer (zod)
+// instead of Prisma enums. This keeps the schema portable to the SQLite variant used by
+// the test suite / sandbox preview (see scripts/make-sqlite-schema.mjs). Do not add
+// `enum` blocks, Json fields or scalar lists — the derived SQLite schema must stay valid.
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/client"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Department {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  createdAt   DateTime @default(now())
+
+  users         User[]
+  tasks         Task[]
+  announcements Announcement[]
+  projects      Project[]
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  // MANAGEMENT | DEPT_LEAD | DEPT_CO_LEAD | MEMBER (validated in app layer)
+  role         String
+  departmentId String
+  createdAt    DateTime @default(now())
+
+  department       Department      @relation(fields: [departmentId], references: [id])
+  createdTasks     Task[]          @relation("TaskCreator")
+  coordinatedTasks Task[]          @relation("TaskCoordinator")
+  assignments      TaskAssignment[]
+  subtasks         Subtask[]       @relation("SubtaskAssignee")
+  createdSubtasks  Subtask[]       @relation("SubtaskCreator")
+  messages         Message[]
+  announcements    Announcement[]
+  notifications    Notification[]
+  createdTags      Tag[]
+  createdProjects  Project[]
+  readStates       TaskReadState[]
+  activityActor    TaskActivity[] @relation("ActivityActor")
+}
+
+model Tag {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  color     String?
+  createdBy String
+  createdAt DateTime @default(now())
+
+  user     User         @relation(fields: [createdBy], references: [id])
+  tasks    TaskTag[]
+  subtasks SubtaskTag[]
+}
+
+model Project {
+  id          String    @id @default(cuid())
+  name        String
+  description String    @default("")
+  departmentId String
+  createdById String
+  deadline    DateTime?
+  createdAt   DateTime  @default(now())
+
+  department Department @relation(fields: [departmentId], references: [id])
+  createdBy  User       @relation(fields: [createdById], references: [id])
+  tasks      Task[]
+  milestones Milestone[]
+}
+
+model Milestone {
+  id         String    @id @default(cuid())
+  projectId  String
+  title      String
+  dueDate    DateTime?
+  createdAt  DateTime  @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model Task {
+  id           String    @id @default(cuid())
+  title        String
+  description  String    @default("")
+  departmentId String
+  createdById  String
+  coordinatorId String?
+  // ASSIGNED | IN_PROGRESS | UNDER_REVIEW | CHANGES_REQUESTED | COMPLETED
+  status       String    @default("ASSIGNED")
+  deadline     DateTime?
+  projectId    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  department  Department       @relation(fields: [departmentId], references: [id])
+  creator      User             @relation("TaskCreator", fields: [createdById], references: [id])
+  coordinator  User?            @relation("TaskCoordinator", fields: [coordinatorId], references: [id])
+  project      Project?         @relation(fields: [projectId], references: [id])
+  assignments  TaskAssignment[]
+  subtasks     Subtask[]
+  tags         TaskTag[]
+  messages     Message[]
+  activity     TaskActivity[]
+  readStates   TaskReadState[]
+}
+
+model TaskAssignment {
+  id              String    @id @default(cuid())
+  taskId          String
+  userId          String
+  // ACTIVE | SUBMITTED | REJECTED
+  status          String    @default("ACTIVE")
+  rejectionReason String?
+  rejectedAt      DateTime?
+  createdAt       DateTime  @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([taskId, userId])
+}
+
+model Subtask {
+  id          String    @id @default(cuid())
+  taskId      String
+  title       String
+  description String    @default("")
+  assigneeId  String?
+  createdById String
+  // ASSIGNED | IN_PROGRESS | SUBMITTED | ACCEPTED | CHANGES_REQUESTED
+  status      String    @default("ASSIGNED")
+  deadline    DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  task     Task         @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  assignee User?        @relation("SubtaskAssignee", fields: [assigneeId], references: [id])
+  creator  User         @relation("SubtaskCreator", fields: [createdById], references: [id])
+  tags     SubtaskTag[]
+}
+
+model TaskTag {
+  taskId String
+  tagId  String
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([taskId, tagId])
+}
+
+model SubtaskTag {
+  subtaskId String
+  tagId     String
+
+  subtask Subtask @relation(fields: [subtaskId], references: [id], onDelete: Cascade)
+  tag     Tag     @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([subtaskId, tagId])
+}
+
+model Message {
+  id        String   @id @default(cuid())
+  taskId    String
+  authorId  String
+  body      String
+  parentId  String?
+  createdAt DateTime @default(now())
+
+  task    Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  author  User     @relation(fields: [authorId], references: [id])
+  parent  Message? @relation("ReplyThread", fields: [parentId], references: [id])
+  replies Message[] @relation("ReplyThread")
+}
+
+model TaskReadState {
+  taskId     String
+  userId     String
+  lastReadAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([taskId, userId])
+}
+
+model TaskActivity {
+  id        String   @id @default(cuid())
+  taskId    String
+  actorId   String?
+  // e.g. CREATED | ASSIGNED | REJECTED | SUBMITTED | SUBTASK_CREATED | ACCEPTED | CHANGES_REQUESTED | APPROVED | COMPLETED | DELETED | MESSAGE
+  type      String
+  detail    String?
+  createdAt DateTime @default(now())
+
+  task   Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  actor  User? @relation("ActivityActor", fields: [actorId], references: [id])
+}
+
+model Announcement {
+  id           String   @id @default(cuid())
+  title        String
+  body         String
+  authorId     String
+  departmentId String? // null = club-wide
+  pinned       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  author     User        @relation(fields: [authorId], references: [id])
+  department Department? @relation(fields: [departmentId], references: [id])
+}
+
+model Notification {
+  id             String   @id @default(cuid())
+  userId         String
+  type           String
+  title          String
+  body           String   @default("")
+  taskId         String?
+  announcementId String?
+  read           Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}

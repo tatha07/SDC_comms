@@ -1,0 +1,187 @@
+# SDC Workspace — Engineering Contract (V1)
+
+This document is the single source of truth shared by all modules. Read it fully before writing code.
+
+## Stack
+
+- **server/** — Node.js + Express + TypeScript (CommonJS), Prisma ORM, Socket.IO, nodemailer (configurable SMTP), cookie-session auth, bcryptjs hashing, zod validation.
+- **client/** — React 18 + TypeScript + Vite, react-router-dom v6, socket.io-client. Hand-written CSS design system (no UI framework).
+- **Database** — PostgreSQL (product). An auto-derived SQLite variant (`scripts/make-sqlite-schema.mjs`) is used ONLY for tests and the sandbox preview; the model definitions are identical (the schema deliberately uses plain `String` columns + app-level zod validation instead of Prisma enums so both providers work).
+- No public registration. Accounts are provisioned by seed/admin scripts only.
+
+## Roles
+
+`MANAGEMENT | DEPT_LEAD | DEPT_CO_LEAD | MEMBER` (string column `User.role`)
+
+Every user belongs to **exactly one** department (`User.departmentId` is required). Membership is fixed in V1.
+
+Leadership = MANAGEMENT, DEPT_LEAD, DEPT_CO_LEAD.
+
+### Permission matrix (enforced on the backend, in services)
+
+| Action | MANAGEMENT | DEPT_LEAD / DEPT_CO_LEAD | MEMBER |
+|---|---|---|---|
+| View all tasks/departments | yes | yes | yes |
+| Create task in department X | any dept | **only own dept** | never |
+| Assign task | yes (any dept) | own dept only | never |
+| Edit parent task / deadline / assignees / coordinator | creator only | creator only | never |
+| Delete task | creator only | creator only | never |
+| Review + approve parent task | creator (original assigner) only | creator only | never |
+| Create/manage subtasks within a task | creator, or task coordinator | creator, or coordinator | never (may only submit own subtask) |
+| Reject own assignment (reason mandatory) | if assignee | if assignee | yes (unless they are the coordinator) |
+| Post in discussion | participants (see below) | participants | participants |
+| Publish club-wide announcement | yes | no | no |
+| Publish dept announcement | any dept | own dept only | no |
+| Receive dashboard | club-wide stats | dept-scoped stats | personal |
+| Read discussions of unrelated tasks | MANAGEMENT may read all; DEPT_LEAD/CO_LEAD may read their own dept's tasks | own dept's tasks | no |
+
+"Creator" = the user in `Task.createdById` (the original assigner). The coordinator is `Task.coordinatorId` and must be one of the task's active assignees.
+
+### Task participants (discussion access + notification fan-out)
+
+Participants of a task = original assigner (`createdById`) + ACTIVE (non-rejected) assignees + coordinator + MANAGEMENT users + DEPT_LEAD/DEPT_CO_LEAD of the task's department. Subtask assignees are always drawn from parent assignees, so they are covered by "active assignees".
+
+## Data model (prisma/schema.prisma)
+
+Status values are plain strings, validated with zod in services.
+
+- `Task.status`: `ASSIGNED | IN_PROGRESS | UNDER_REVIEW | CHANGES_REQUESTED | COMPLETED`
+- `TaskAssignment.status`: `ACTIVE | SUBMITTED | REJECTED`
+- `Subtask.status`: `ASSIGNED | IN_PROGRESS | SUBMITTED | ACCEPTED | CHANGES_REQUESTED`
+- Announcement `departmentId = null` means club-wide.
+
+## Task lifecycle (state machine)
+
+```
+ASSIGNED → IN_PROGRESS        (auto: first member action — any subtask leaves ASSIGNED,
+                               or any assignment becomes SUBMITTED, or any rejection)
+IN_PROGRESS → UNDER_REVIEW     (a) task has subtasks: coordinator clicks "Submit for review"
+                                        (requires every subtask ACCEPTED)
+                               (b) task has no subtasks: auto when every ACTIVE
+                                   (non-rejected) assignment is SUBMITTED
+UNDER_REVIEW → COMPLETED       (original assigner approves)
+UNDER_REVIEW → CHANGES_REQUESTED (original assigner requests changes w/ note)
+CHANGES_REQUESTED → IN_PROGRESS (any resubmission/member action resumes work)
+```
+
+Member "marks complete": for tasks WITH subtasks the member submits their subtask (`ASSIGNED/IN_PROGRESS/CHANGES_REQUESTED → SUBMITTED`); for tasks WITHOUT subtasks the member submits their assignment (`ACTIVE → SUBMITTED`).
+
+Subtask review: coordinator OR original assigner calls accept (`SUBMITTED → ACCEPTED`) or request-changes (`SUBMITTED → CHANGES_REQUESTED` with note). Rejected members' subtasks become unassigned (`assigneeId = null`), blocking submission for review until reassigned.
+
+Parent task NEVER auto-completes. Only the original assigner's approval completes it.
+
+## REST API (all under `/api`, JSON bodies, cookie session auth)
+
+Error shape: `{ "error": "message" }` with status 400/401/403/404/409. Validation via zod → 400 with the first issue message.
+
+Auth header: none — session cookie `sdc_session` (cookie-session, signed).
+
+### Auth
+- `POST /auth/login` `{email, password}` → `200 {user: UserDTO}`; sets session
+- `POST /auth/logout` → `204`
+- `GET /auth/me` → `200 {user: UserDTO}` | 401
+
+`UserDTO = {id, name, email, role, department: {id, name, slug}}`
+
+### Departments / users / tags
+- `GET /departments` → `{departments: Department[]}` (Department = {id, name, slug, description, _count?{tasks, users}})
+- `GET /users?departmentId=` → leadership only → `{users: UserDTO[]}` (no passwordHash)
+- `GET /tags` → `{tags: Tag[]}`
+- `POST /tags` leadership only `{name, color?}` → Tag
+
+### Tasks
+- `GET /tasks?departmentId=&status=&tagId=&q=&assigneeId=&mine=1&projectId=` → `{tasks: TaskCardDTO[]}`
+  `TaskCardDTO = {id, title, status, department {id,name,slug}, createdById, creatorName, deadline, tags: Tag[], assignees: {id,name}[], coordinatorName?, assignmentCount, submittedCount, acceptedSubtasks, totalSubtasks, projectId?, createdAt, updatedAt}`
+- `POST /tasks` leadership (dept-scoped) `{title, description, departmentId, deadline?, tagIds?: string[], assigneeIds: string[], coordinatorId?, subtasks?: [{title, description?, assigneeId?, deadline?}]}` → `{task: TaskDetailDTO}`
+  Creates TaskAssignment(ACTIVE) per assignee, notifies + EMAILS each assignee, logs activity, auto-status ASSIGNED. If coordinatorId set it must be in assigneeIds.
+- `GET /tasks/:id` → `{task: TaskDetailDTO}` (club-wide read). `TaskDetailDTO` = TaskCardDTO + `{description, assignments: TaskAssignmentDTO[], subtasks: SubtaskDTO[], project?, myAssignment?, coordinatorId, isCoordinator, isCreator}`
+  `TaskAssignmentDTO = {id, user: UserDTO, status, rejectionReason?, rejectedAt?}`; `SubtaskDTO = {id, title, description, assignee?: UserDTO, status, deadline?, tags: Tag[], createdById, createdAt, updatedAt}`
+- `PATCH /tasks/:id` creator only — `{title?, description?, deadline?, departmentId?, tagIds?}`
+- `DELETE /tasks/:id` creator only → 204 (cascades)
+- `POST /tasks/:id/assignees` creator only `{userIds: string[]}` (not already assigned) → task detail
+- `DELETE /tasks/:id/assignees/:userId` creator only (cannot remove coordinator unless coordinatorId cleared first)
+- `PUT /tasks/:id/coordinator` creator only `{coordinatorId | null}` (must be active assignee when non-null)
+- `POST /tasks/:id/reject` self-assignee, not coordinator, not already rejected; their subtasks become unassigned; `{reason}` (min 3 chars) → assignment REJECTED, notify creator+coordinator, activity log
+- `POST /tasks/:id/submit` (submit for final review) coordinator, or any active assignee when task has no subtasks; requires status IN_PROGRESS/CHANGES_REQUESTED and (all subtasks ACCEPTED | all ACTIVE assignments SUBMITTED) → UNDER_REVIEW, notify creator
+- `POST /tasks/:id/approve` creator only, UNDER_REVIEW → COMPLETED, notify participants
+- `POST /tasks/:id/request-changes` creator only, UNDER_REVIEW → CHANGES_REQUESTED `{note}` (notify participants; note also stored as activity)
+- `GET /tasks/:id/activity` → `{activity: {id, type, detail, actorName?, createdAt}[]}`
+- `POST /tasks/:id/read` → upsert TaskReadState to now (marks discussion read)
+
+### Subtasks
+- `POST /tasks/:id/subtasks` coordinator or task creator `{title, description?, assigneeId? (must be ACTIVE parent assignee), deadline?, tagIds?}`
+- `PATCH /subtasks/:id` coordinator or task creator `{title?, description?, deadline?, assigneeId?}` (reassign/management within scope)
+- `DELETE /subtasks/:id` coordinator or task creator
+- `POST /subtasks/:id/submit` assignee only (ASSIGNED|IN_PROGRESS|CHANGES_REQUESTED → SUBMITTED) — notify coordinator + creator
+- `POST /subtasks/:id/accept` coordinator or creator (SUBMITTED → ACCEPTED)
+- `POST /subtasks/:id/request-changes` coordinator or creator `{note}` (SUBMITTED → CHANGES_REQUESTED)
+
+### Discussions
+- `GET /tasks/:id/messages` participants only → `{messages: MessageDTO[]}` (oldest first; client paginates by loading all for V1)
+- `POST /tasks/:id/messages` participants only `{body, parentId?}` → `{message: MessageDTO}`; broadcasts `task:message:new`; notifies other participants (mention scan: exact `@Full Name` → that user only, if participant)
+- `GET /tasks/:id/unread` → `{unread: number}` (messages newer than TaskReadState.lastReadAt, excluding own)
+
+`MessageDTO = {id, taskId, author: {id,name}, body, parentId?, createdAt}`
+
+### Announcements
+- `GET /announcements` → `{announcements: AnnouncementDTO[]}` (club-wide + user's dept; pinned first, then newest)
+- `POST /announcements` MANAGEMENT (club-wide via `departmentId: null`) or DEPT_LEAD/CO_LEAD (own dept id) `{title, body, pinned?}` → notifies audience
+- `AnnouncementDTO = {id, title, body, author: {id,name}, department: {id,name,slug} | null, pinned, pinned, createdAt}`
+
+### Notifications
+- `GET /notifications` → `{notifications: NotificationDTO[]}` newest first
+- `POST /notifications/:id/read`, `POST /notifications/read-all`
+- `NotificationDTO = {id, type, title, body, taskId?, announcementId?, read, createdAt}`
+
+### Projects (light grouping)
+- `GET /projects` → `{projects: ProjectDTO[]}` (ProjectDTO = {id, name, description, department, deadline?, milestones: {id,title,dueDate}[], taskCount, creatorName, createdAt})
+- `POST /projects` leadership (own dept / any for management) `{name, description?, departmentId, deadline?}`
+- `POST /projects/:id/milestones` leadership (same scope) `{title, dueDate?}`
+
+### Dashboard
+- `GET /dashboard` → role-adaptive:
+  - leadership: `{kind: 'management'|'department', scope: 'club'|{department}, stats: {total, completed, inProgress, underReview, changesRequested, overdue, pendingApproval, rejectedAssignments}, departmentProgress: [{department, total, completed, overdue}], upcomingDeadlines: TaskCardDTO[], pendingApprovals: TaskCardDTO[], recentActivity: ActivityDTO[], rejections: TaskCardDTO[]}` (management = whole club; DEPT_LEAD/CO_LEAD = own dept only)
+  - member: `{kind:'member', assignedTasks: TaskCardDTO[], inHand: SubtaskDTO+{taskTitle, taskId}[], completedTasks: TaskCardDTO[], upcomingDeadlines: TaskCardDTO[]}`
+
+## Socket.IO (same origin as HTTP)
+
+Client connects with the session cookie (io() same-origin). Server: `io.use()` validates session and joins `user:{id}`.
+
+Client → server:
+- `task:join {taskId}` — only task participants (discussion privacy). Ack `{ok}`.
+- `task:leave {taskId}`
+
+Server → client:
+- `notification:new` `NotificationDTO` → room `user:{id}` (joined automatically at connect)
+- `task:message:new` `{message: MessageDTO}` → room `task:{taskId}`
+- `task:update` `{taskId, status, updatedAt}` → room `task:{taskId}`
+
+## Notifications + email matrix
+
+| Event | Notify (in-app) | Email |
+|---|---|---|
+| Task assigned | each assignee | **each assignee (SMTP if configured, else log)** |
+| Assignment rejected | creator + coordinator | no |
+| Subtask submitted ("completed") | coordinator + creator | no |
+| Subtask changes requested | subtask assignee | no |
+| Parent submitted for review | creator | no |
+| Parent approved | active assignees + coordinator | no |
+| Parent changes requested | active assignees + coordinator | no |
+| Discussion message (non-mention) | other participants | no |
+| Mention (@Full Name) | mentioned participant | no |
+| Deadline approaching (≤48h, hourly scan, dedupe per user+task) | creator, active assignees, coordinator | no |
+| Announcement published | audience (club: everyone / dept) | no |
+
+Email provider: nodemailer with SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM/APP_URL env. If SMTP_HOST missing, log `EMAIL_SKIPPED` line. Only task assignment ever sends email.
+
+## Frontend routes
+
+`/login`, `/` (Dashboard), `/tasks` (list+filters), `/tasks/new` (leadership), `/tasks/:id` (detail tabs: Overview, Subtasks, Discussion, Activity), `/departments`, `/departments/:slug`, `/announcements`, `/notifications`, `/projects`, fallback 404. Layout: left sidebar (brand, nav, notification bell w/ badge, user chip w/ logout), top page header. Cross-department tasks are visible read-only (no action buttons without permission).
+
+## Conventions
+
+- Server: CommonJS, `src/routes/*.ts` export `express.Router`, mounted in `src/app.ts` under `/api/<name>`; services in `src/services/*.ts` do permission checks + prisma; zod for input validation; wrap async with the `aw` helper; errors via `httpError(status, msg)`.
+- camelCase JSON; ISO date strings; ids are cuid strings.
+- Client: pages in `src/pages/`, shared components in `src/components/` (already provided in foundation), data via `src/api.ts` `api.get/post/patch/del` + `useData` hook, socket via `src/socket.ts`.
+- Every mutation re-checks authorization server-side. Frontend hiding is cosmetic.
+- No TODOs / dead buttons. If a button exists, it works.

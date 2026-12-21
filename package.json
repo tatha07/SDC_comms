@@ -1,0 +1,17 @@
+{
+  "name": "sdc-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SDC Workspace — task management and collaboration platform for the Software Development Club (V1)",
+  "scripts": {
+    "install-all": "npm --prefix server install && npm --prefix client install",
+    "setup": "npm run install-all && npm --prefix server run db:generate && npm --prefix server run db:push && npm --prefix server run db:seed",
+    "setup:demo": "npm run install-all && npm --prefix server run demo:generate && npm --prefix server run demo:push && npm --prefix server run db:seed",
+    "build": "npm --prefix client run build && npm --prefix server run build",
+    "dev": "npm run dev:server & npm run dev:client",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "test": "npm --prefix server run test",
+    "start": "npm --prefix server run start"
+  }
+}

@@ -1,0 +1,18 @@
+node_modules/
+dist/
+build/
+*.log
+.env
+.env.local
+
+# Prisma
+server/src/generated/
+server/prisma/schema.sqlite.prisma
+server/prisma/*.db
+server/prisma/*.db-journal
+
+# Coverage / test artifacts
+coverage/
+*.tsbuildinfo
+.vite/
+.DS_Store
