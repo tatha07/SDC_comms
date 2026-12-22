@@ -4,7 +4,7 @@ Every change to `main` passes through GitHub Actions. The short version is in `C
 
 ## CI — the quality gate (`.github/workflows/ci.yml`)
 
-CI runs on every pull request targeting `main` and on every push to `main`. It has six jobs — two package quality gates and four security checks. All applicable checks must pass before a PR is mergeable (see branch protection below).
+CI runs on every pull request targeting `main` and on every push to `main`. It has six jobs — two package quality gates and four security checks. Five are required before merge; the sixth (Dependency Review) is fully configured but waits on a one-time repository setting (see its section below).
 
 ### Server Quality Gate
 
@@ -46,6 +46,24 @@ GitHub-native static analysis (`javascript-typescript`) on the whole repo, on bo
 ### Dependency Review
 
 Runs **only on pull requests** (that is when a diff of dependencies exists). It fails the PR if the newly introduced dependencies bring vulnerabilities of severity **high or critical**, and also surfaces license information. Baseline findings in existing lockfiles are the Security Audit's job, not this one's.
+
+> **Current status — one-time owner action required.** This repository's **Dependency graph is disabled**, and it can only be enabled by the repo owner in the web UI: **Settings → Security and quality → Advanced Security → "Dependency graph" → Enable** (a consent click granting GitHub read-only access; the REST API `security_and_analysis` PATCH silently ignores the field, and the dependency submission API returns 404 "dependency graph is disabled" — verified). While the graph is off, the check **cannot pass** — it fails with an explanatory error — so it is deliberately **not in the required-check set yet**. After the owner enables it: snapshots generate automatically from the npm lockfiles on the next push/PR, the check goes green, and it should be added to the required status checks:
+>
+> ```bash
+> # add the check once the dependency graph is enabled
+> gh api -X PUT repos/tatha07/SDC_comms/branches/main/protection \
+>   -f 'required_status_checks[strict]=true' \
+>   -f 'required_status_checks[checks][]=Server Quality Gate' \
+>   -f 'required_status_checks[checks][]=Client Quality Gate' \
+>   -f 'required_status_checks[checks][]=Security Audit' \
+>   -f 'required_status_checks[checks][]=CodeQL Security Analysis' \
+>   -f 'required_status_checks[checks][]=Secret Scanning' \
+>   -f 'required_status_checks[checks][]=Dependency Review' \
+>   -F 'enforce_admins=true' -F 'required_pull_request_reviews=null' -F 'restrictions=null' \
+>   -F 'allow_force_pushes=false' -F 'allow_deletions=false'
+> ```
+
+The check itself is fully configured (`fail-on-severity: high`, runtime scope by default, SHA-pinned action, `contents: read`) — nothing else needs to change to activate it.
 
 ### Secret Scanning
 
@@ -94,7 +112,7 @@ A failed gate anywhere above means **no release-ready artifact**: the package jo
 These rules are what make the gates mandatory rather than advisory:
 
 - **Pull requests only** — no direct pushes to `main`, ever.
-- **Required status checks** (exact names): `Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis`, `Dependency Review`, `Secret Scanning`. A PR is not mergeable until all are green. (`Dependency Review` runs on PRs only — exactly the context in which required checks are evaluated.)
+- **Required status checks** (exact names): `Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis`, `Secret Scanning`. A PR is not mergeable until all are green. (`Dependency Review` is fully configured but waits on the one-time dependency-graph enablement above — add it to the required set as soon as that is done.)
 - **Strict up-to-date branches** — your branch must be current with `main` before merging. If `main` moved under you, run `git fetch origin && git rebase origin/main` (or merge `origin/main`), fix anything that broke, and push again; CI reruns on the new head.
 - **Enforced for admins** — admins get no bypass.
 - **Force pushes disallowed** — history on `main` cannot be rewritten.

@@ -38,7 +38,7 @@ CI additionally runs CodeQL analysis, dependency review of your PR's diff, and a
    - **Client Quality Gate** — install, lint, typecheck, component tests (Vitest + React Testing Library), build.
    - **Security Audit** — `npm audit --omit=dev --audit-level=high` on both packages' runtime trees.
    - **CodeQL Security Analysis** — static security analysis of the whole repo.
-   - **Dependency Review** — blocks newly introduced dependencies with high/critical vulnerabilities.
+   - **Dependency Review** — blocks newly introduced dependencies with high/critical vulnerabilities. Configured and running, but advisory until the repo owner enables the **Dependency graph** once in the web UI (Settings → Advanced Security — see docs/ci.md); it joins the required set right after that.
    - **Secret Scanning** — gitleaks over the full git history.
 5. Merge once everything is green, then delete your branch.
 
@@ -49,7 +49,7 @@ If a check is red, open it and read the failing step's log. The steps are the lo
 `main` is protected — pull requests only:
 
 - No direct pushes and no force pushes.
-- The six required checks listed above must pass before merge.
+- Required checks `Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis` and `Secret Scanning` must pass before merge (`Dependency Review` joins them once the dependency graph is enabled — see docs/ci.md).
 - Your branch must be up to date with `main` before merging.
 - The rules apply to admins too.
 
