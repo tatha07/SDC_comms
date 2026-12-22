@@ -170,7 +170,7 @@ function InHandRow({ st }: { st: MemberDashboardDTO['inHand'][number] }) {
 function LeadershipDashboardView({ d }: { d: LeadershipDashboardDTO }) {
   const s = d.stats;
   const completionPct = s.total > 0 ? Math.round((s.completed / s.total) * 100) : 0;
-  const scopeHint = d.kind === 'management' ? 'across the club' : 'in your department';
+  const scopeHint = 'in your department';
   return (
     <>
       <div className="dash-stats">
@@ -184,7 +184,7 @@ function LeadershipDashboardView({ d }: { d: LeadershipDashboardDTO }) {
           <StatCard label="Overdue" value={s.overdue} tone="danger" hint="past their deadline" />
           <StatCard label="Pending Approvals" value={s.pendingApproval} tone="primary" hint="submitted for your review" />
           <StatCard label="Changes Requested" value={s.changesRequested} hint="sent back for rework" />
-          <StatCard label="Rejected Assignments" value={s.rejectedAssignments} hint="members declined these" />
+          <StatCard label="Rejected Assignments" value={s.rejectedAssignments} hint="core members declined these" />
         </div>
       </div>
 
@@ -212,7 +212,7 @@ function LeadershipDashboardView({ d }: { d: LeadershipDashboardDTO }) {
         </div>
         <div className="list-stack">
           <Card
-            title={<SectionTitle label="Department progress" hint={d.kind === 'management' ? 'Completed vs total tasks per department.' : 'Your department at a glance.'} />}
+            title={<SectionTitle label="Department progress" hint="All departments — you supervise the whole club." />}
           >
             <DeptProgressRows rows={d.departmentProgress} />
           </Card>
@@ -225,7 +225,7 @@ function LeadershipDashboardView({ d }: { d: LeadershipDashboardDTO }) {
       {d.rejections.length > 0 && (
         <Card
           className="dash-rejections"
-          title={<SectionTitle label="Rejections needing attention" hint="Members rejected these assignments — follow up or reassign." />}
+          title={<SectionTitle label="Rejections needing attention" hint="Core members rejected these assignments — follow up or reassign." />}
           actions={<Badge tone="red">{d.rejections.length}</Badge>}
         >
           <div className="list-stack">
@@ -323,9 +323,7 @@ export default function Dashboard() {
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
 
-  const scope = data && data.kind !== 'member'
-    ? (typeof data.scope === 'object' ? data.scope.department.name : 'Club-wide')
-    : null;
+  const scope = data && data.kind !== 'member' ? data.scope.department.name : null;
   const parts: string[] = [];
   if (user) {
     parts.push(ROLE_LABEL[user.role]);
@@ -340,6 +338,7 @@ export default function Dashboard() {
       {data ? (
         <>
           <PageHeader title={`${greeting}, ${firstName}`} subtitle={subtitle} />
+          {/* Leadership view renders for LEAD/CO_LEAD only (kind 'department'); core members get 'member'. */}
           {data.kind === 'member' ? <MemberDashboardView d={data} /> : <LeadershipDashboardView d={data} />}
         </>
       ) : (

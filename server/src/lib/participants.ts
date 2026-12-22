@@ -4,9 +4,9 @@ import type { AuthUser } from './auth-middleware';
 
 /**
  * Participants of a task — used for discussion authorization and notification fan-out:
- * original assigner, ACTIVE (non-rejected) assignees, coordinator, MANAGEMENT users,
- * and DEPT_LEAD/DEPT_CO_LEAD of the task's department. (Subtask assignees are parent
- * assignees by rule, so they are already covered.)
+ * original assigner, ACTIVE (non-rejected) assignees, coordinator, and the LEAD/CO_LEAD
+ * users of the task's department. (Subtask assignees are parent assignees by rule, so
+ * they are already covered.)
  */
 export async function getTaskParticipants(taskId: string): Promise<string[]> {
   const task = await prisma.task.findUnique({
@@ -20,13 +20,8 @@ export async function getTaskParticipants(taskId: string): Promise<string[]> {
   });
   if (!task) return [];
 
-  const leadership = await prisma.user.findMany({
-    where: {
-      OR: [
-        { role: ROLES.MANAGEMENT },
-        { role: { in: [ROLES.DEPT_LEAD, ROLES.DEPT_CO_LEAD] }, departmentId: task.departmentId },
-      ],
-    },
+  const leads = await prisma.user.findMany({
+    where: { role: { in: [ROLES.LEAD, ROLES.CO_LEAD] }, departmentId: task.departmentId },
     select: { id: true },
   });
 
@@ -34,7 +29,7 @@ export async function getTaskParticipants(taskId: string): Promise<string[]> {
     task.createdById,
     ...(task.coordinatorId ? [task.coordinatorId] : []),
     ...task.assignments.map((a: { userId: string }) => a.userId),
-    ...leadership.map((l: { id: string }) => l.id),
+    ...leads.map((l: { id: string }) => l.id),
   ]);
   ids.delete(''); // defensive
   return [...ids];

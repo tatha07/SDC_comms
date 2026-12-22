@@ -22,7 +22,7 @@ import { Field, Input, Select, Textarea } from '../components/Field';
 import {
   ActivityDTO, MessageDTO, ROLE_LABEL, SubtaskDTO, Tag, TaskAssignmentDTO, TaskDetailDTO, UserDTO,
 } from '../types';
-import { relTime } from '../utils';
+import { isDeptLeadOf, relTime } from '../utils';
 import '../styles/pages-tasks.css';
 
 /* ---------- helpers ---------- */
@@ -180,9 +180,11 @@ function EditTaskModal({ open, onClose, task, tags, onSubmit }: {
   );
 }
 
-function AssigneesModal({ open, onClose, task, run }: {
+function AssigneesModal({ open, onClose, task, run, canManageAssignees }: {
   open: boolean; onClose: () => void; task: TaskDetailDTO;
   run: (fn: () => Promise<unknown>, okMsg: string) => Promise<boolean>;
+  /** Creator manages assignees + coordinator; a department lead (non-creator) only sets/clears the coordinator. */
+  canManageAssignees: boolean;
 }) {
   const { data: usersData, loading: usersLoading } = useData<{ users: UserDTO[] }>(
     open ? `/api/users?departmentId=${task.department.id}` : null
@@ -211,7 +213,7 @@ function AssigneesModal({ open, onClose, task, run }: {
     if (adds.length === 0 && coordinatorId === task.coordinatorId) { onClose(); return; }
     setBusy(true);
     let ok = true;
-    if (adds.length > 0) {
+    if (canManageAssignees && adds.length > 0) {
       ok = await run(() => api.post(`/api/tasks/${task.id}/assignees`, { userIds: adds }), 'Assignees added');
     }
     if (ok && coordinatorId !== task.coordinatorId) {
@@ -233,27 +235,38 @@ function AssigneesModal({ open, onClose, task, run }: {
   };
 
   return (
-    <Modal open={open} onClose={busy ? () => undefined : onClose} title="Manage assignees" wide
+    <Modal
+      open={open}
+      onClose={busy ? () => undefined : onClose}
+      title={canManageAssignees ? 'Manage assignees' : 'Manage coordinator'}
+      wide
       footer={
         <>
           <Button onClick={onClose} disabled={busy}>Cancel</Button>
           <Button variant="primary" loading={busy} onClick={save}>
-            Save changes{adds.length > 0 ? ` (${adds.length} new)` : ''}
+            Save changes{canManageAssignees && adds.length > 0 ? ` (${adds.length} new)` : ''}
           </Button>
         </>
-      }>
-      <Field label="Add members" hint="Members of the task's department — new picks apply on save">
+      }
+    >
+      <Field
+        label={canManageAssignees ? 'Add members' : 'Assignees'}
+        hint={canManageAssignees
+          ? "Members of the task's department — new picks apply on save"
+          : 'Leads can change or abolish the coordinator — star an assignee to designate them, click the star again to clear'}
+      >
         {usersLoading ? (
           <div className="muted small">Loading members…</div>
         ) : users.length === 0 ? (
           <div className="muted small">No members found in this department.</div>
         ) : (
           <UserPicker
-            users={users}
+            users={canManageAssignees ? users : users.filter((u) => currentIds.includes(u.id))}
             selected={selected}
             onChange={setSelected}
             coordinatorId={coordinatorId}
             onCoordinatorChange={setCoordinatorId}
+            lockSelection={!canManageAssignees}
           />
         )}
       </Field>
@@ -275,18 +288,20 @@ function AssigneesModal({ open, onClose, task, run }: {
                 <span className="assign-note" title="Clear the coordinator designation before removing this member">
                   Coordinator — clear designation first
                 </span>
-              ) : (
+              ) : canManageAssignees ? (
                 <Button size="sm" variant="ghost" loading={busy} onClick={() => removeUser(a.user.id)} title="Remove from task">
                   <Icons.x /> Remove
                 </Button>
-              )}
+              ) : null}
             </div>
           </div>
         ))}
         {current.length === 0 && <div className="muted small">No active assignees — add members above.</div>}
       </div>
       <div className="assign-note" style={{ marginTop: 10 }}>
-        Designate (or clear) the coordinator with the star in the picker above — the coordinator must be an active assignee.
+        {canManageAssignees
+          ? 'Designate (or clear) the coordinator with the star in the picker above — the coordinator must be an active assignee.'
+          : 'Leads can change or abolish the coordinator — the coordinator must be an active assignee.'}
         {coordinatorId && (
           <> Current selection: <b>{userById.get(coordinatorId)?.name ?? 'unknown'}</b></>
         )}
@@ -547,14 +562,17 @@ export default function TaskDetail() {
   const me = user;
   const isCreator = task.isCreator || task.createdById === me.id;
   const isCoordinator = task.isCoordinator;
+  // Lead/co-lead of the task's department: may delete the task and change/abolish its coordinator.
+  const amDeptLead = isDeptLeadOf(me, task.department.id);
+  const canDeleteTask = task.isCreator || amDeptLead;
+  const canManageCoordinator = task.isCreator || amDeptLead;
   const canManageSubtasks = isCreator || isCoordinator;
   const myAssignment: TaskAssignmentDTO | null = task.myAssignment ?? null;
   const canDiscuss =
     isCreator ||
     isCoordinator ||
     (myAssignment !== null && (myAssignment.status === 'ACTIVE' || myAssignment.status === 'SUBMITTED')) ||
-    me.role === 'MANAGEMENT' ||
-    ((me.role === 'DEPT_LEAD' || me.role === 'DEPT_CO_LEAD') && me.department?.id === task.department.id);
+    amDeptLead;
 
   /* "Submit for review" gating (tasks WITH subtasks; subtask-less tasks auto-submit) */
   const submitReady =
@@ -618,6 +636,7 @@ export default function TaskDetail() {
           </div>
           <div className="detail-meta-row">
             <span className="tag-chip">{task.department.name}</span>
+            <span className="mono muted" title={task.id}>#{task.id.slice(0, 6)}</span>
             <span>created by {task.creatorName}</span>
             {task.coordinatorName && (
               <span className="coord-flag"><Icons.star /> Coordinator: {task.coordinatorName}</span>
@@ -648,11 +667,26 @@ export default function TaskDetail() {
           )}
 
           {isCreator && (
-            <>
-              <Button onClick={() => setEditOpen(true)}><Icons.edit /> Edit</Button>
-              <Button onClick={() => setAssigneesOpen(true)}><Icons.users /> Manage assignees</Button>
-              <Button variant="danger-soft" onClick={() => setDeleteOpen(true)}><Icons.trash /> Delete</Button>
-            </>
+            <Button onClick={() => setEditOpen(true)}><Icons.edit /> Edit</Button>
+          )}
+
+          {canManageCoordinator && (
+            <Button
+              onClick={() => setAssigneesOpen(true)}
+              title={isCreator ? undefined : 'Leads can change or abolish the coordinator'}
+            >
+              <Icons.users /> {isCreator ? 'Manage assignees' : 'Coordinator'}
+            </Button>
+          )}
+
+          {canDeleteTask && (
+            <Button
+              variant="danger-soft"
+              onClick={() => setDeleteOpen(true)}
+              title={isCreator ? undefined : 'Leads of the department can delete tasks'}
+            >
+              <Icons.trash /> Delete
+            </Button>
           )}
         </div>
       </div>
@@ -690,7 +724,7 @@ export default function TaskDetail() {
           <div className="section-label">Assignments ({task.assignments.length})</div>
           {task.totalSubtasks > 0 && (
             <div className="assign-note" style={{ marginBottom: 8 }}>
-              Members submit their work via subtasks — see the Subtasks tab.
+              Core members submit their work via subtasks — see the Subtasks tab.
             </div>
           )}
           <div className="assign-list">
@@ -991,6 +1025,7 @@ export default function TaskDetail() {
         onClose={() => setAssigneesOpen(false)}
         task={task}
         run={runAction}
+        canManageAssignees={isCreator}
       />
 
       <ConfirmModal

@@ -8,7 +8,7 @@
 /* ---------- shared helpers ---------- */
 .error-banner {
   display: flex; align-items: center; gap: var(--sp-3);
-  background: var(--danger-soft); border: 1px solid #fecaca; color: #b91c1c;
+  background: var(--danger-soft); border: 1px solid var(--danger-border); color: var(--chip-danger-text);
   border-radius: var(--radius); padding: var(--sp-3) var(--sp-4);
   margin-bottom: var(--sp-4); font-size: 13px; font-weight: 550;
 }
@@ -168,7 +168,7 @@
 .notif-page-row:last-child { border-bottom: none; }
 .notif-page-row:hover { background: var(--surface-2); }
 .notif-page-row.unread { background: var(--primary-soft); }
-.notif-page-row.unread:hover { background: #e3e8ff; }
+.notif-page-row.unread:hover { background: var(--notif-unread-hover); }
 .notif-icon {
   width: 34px; height: 34px; border-radius: 9px; background: var(--surface-2);
   border: 1px solid var(--border); display: grid; place-items: center;

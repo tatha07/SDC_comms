@@ -18,6 +18,7 @@ import {
   maybeMarkInProgress,
   autoReviewIfAllSubmitted,
   requireTaskCreator,
+  requireTaskCreatorOrDeptLead,
   requireSubtaskManager,
   activeAssigneeIds,
   findAssignment,
@@ -242,11 +243,14 @@ router.patch('/:id', aw(async (req, res) => {
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
-// DELETE /:id — creator only; Prisma cascades subtasks, assignments, tags, messages.
+// DELETE /:id — the original assigner OR a LEAD/CO_LEAD of the task's department.
+// Prisma cascades subtasks, assignments, tags, messages; linked notifications are
+// purged first. Decision: no new notification is sent on delete.
 router.delete('/:id', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
-  requireTaskCreator(task, user.id);
+  requireTaskCreatorOrDeptLead(task, user);
+  await prisma.notification.deleteMany({ where: { taskId: task.id } });
   await prisma.task.delete({ where: { id: task.id } });
   res.status(204).end();
 }));
@@ -317,11 +321,13 @@ router.delete('/:id/assignees/:userId', aw(async (req, res) => {
 
 const coordinatorSchema = z.object({ coordinatorId: z.string().nullable() });
 
-// PUT /:id/coordinator — creator only; non-null must be an ACTIVE assignment.
+// PUT /:id/coordinator — the original assigner OR a LEAD/CO_LEAD of the task's
+// department (they may change OR abolish — coordinatorId null — the assigner they
+// designated); non-null must be an ACTIVE assignment.
 router.put('/:id/coordinator', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
-  requireTaskCreator(task, user.id);
+  requireTaskCreatorOrDeptLead(task, user);
   const input = coordinatorSchema.parse(req.body);
   let coordinatorName: string | null = null;
   if (input.coordinatorId) {

@@ -13,7 +13,7 @@ import { DeadlineChip } from '../components/TaskCard';
 import { Icons } from '../components/icons';
 import { Field, Input, Select, Textarea } from '../components/Field';
 import { Department, ProjectDTO, isLeadershipRole } from '../types';
-import { fmtDate } from '../utils';
+import { fmtDate, isDeptLeadOf, isLeadTeam } from '../utils';
 import '../styles/pages-tasks.css';
 
 function NewProjectModal({ open, onClose, departments, onDone }: {
@@ -28,8 +28,7 @@ function NewProjectModal({ open, onClose, departments, onDone }: {
   const [busy, setBusy] = useState(false);
   const [nameErr, setNameErr] = useState<string | null>(null);
 
-  const isManagement = user?.role === 'MANAGEMENT';
-  const isLockedDept = !isManagement;
+  const isLockedDept = isLeadTeam(user); // leads/co-leads create projects in their own department only
 
   useEffect(() => {
     if (open) {
@@ -230,9 +229,7 @@ export default function Projects() {
     }
   };
 
-  const canManageProject = (p: ProjectDTO) =>
-    user?.role === 'MANAGEMENT' ||
-    ((user?.role === 'DEPT_LEAD' || user?.role === 'DEPT_CO_LEAD') && user?.department?.id === p.department.id);
+  const canManageProject = (p: ProjectDTO) => isDeptLeadOf(user, p.department.id);
 
   return (
     <div className="page">

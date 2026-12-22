@@ -1,3 +1,5 @@
+import type { UserDTO } from './types';
+
 export function initials(name: string): string {
   return name
     .split(/\s+/)
@@ -48,4 +50,14 @@ export function deadlineMeta(iso: string | null | undefined): DeadlineMeta | nul
     soon: days >= 0 && days <= 2,
     days,
   };
+}
+
+/** True when the user holds a lead-team role (LEAD or CO_LEAD). */
+export function isLeadTeam(user: Pick<UserDTO, 'role'> | null | undefined): boolean {
+  return !!user && (user.role === 'LEAD' || user.role === 'CO_LEAD');
+}
+
+/** True when the user is the lead/co-lead OF the given department. */
+export function isDeptLeadOf(user: UserDTO | null | undefined, departmentId: string | undefined | null): boolean {
+  return !!user && isLeadTeam(user) && !!user.department && user.department.id === departmentId;
 }

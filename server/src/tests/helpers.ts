@@ -25,14 +25,14 @@ interface TestUserSeed {
 }
 
 export const SEED_USERS: TestUserSeed[] = [
-  { email: 'mgmt@test.dev', name: 'Mala Management', role: 'MANAGEMENT', departmentSlug: 'technical' },
-  { email: 'lead@test.dev', name: 'Lata Lead', role: 'DEPT_LEAD', departmentSlug: 'technical' },
-  { email: 'colead@test.dev', name: 'Cyrus Colead', role: 'DEPT_CO_LEAD', departmentSlug: 'technical' },
-  { email: 'member1@test.dev', name: 'Meera Member', role: 'MEMBER', departmentSlug: 'technical' },
-  { email: 'member2@test.dev', name: 'Manoj Member', role: 'MEMBER', departmentSlug: 'technical' },
-  { email: 'member3@test.dev', name: 'Mita Member', role: 'MEMBER', departmentSlug: 'technical' },
-  { email: 'designlead@test.dev', name: 'Dhara Lead', role: 'DEPT_LEAD', departmentSlug: 'design' },
-  { email: 'designmember@test.dev', name: 'Deepa Member', role: 'MEMBER', departmentSlug: 'design' },
+  { email: 'lead@test.dev', name: 'Lata Lead', role: 'LEAD', departmentSlug: 'technical' },
+  { email: 'colead@test.dev', name: 'Cyrus Colead', role: 'CO_LEAD', departmentSlug: 'technical' },
+  { email: 'member1@test.dev', name: 'Meera Member', role: 'CORE_MEMBER', departmentSlug: 'technical' },
+  { email: 'member2@test.dev', name: 'Manoj Member', role: 'CORE_MEMBER', departmentSlug: 'technical' },
+  { email: 'member3@test.dev', name: 'Mita Member', role: 'CORE_MEMBER', departmentSlug: 'technical' },
+  { email: 'designlead@test.dev', name: 'Dhara Lead', role: 'LEAD', departmentSlug: 'design' },
+  { email: 'designcolead@test.dev', name: 'Dilip Colead', role: 'CO_LEAD', departmentSlug: 'design' },
+  { email: 'designmember@test.dev', name: 'Deepa Member', role: 'CORE_MEMBER', departmentSlug: 'design' },
 ];
 
 /** Minimal demo dataset used by workflow tests. */

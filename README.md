@@ -2,9 +2,10 @@
 
 Internal task-management and collaboration platform for the **Software Development Club (SDC)** — V1.
 
-Every member sees what is happening across the club. Department leads assign and review work in their
-department, management has club-wide authority, members own their assignments and subtasks, and all
-communication stays contextual: task discussions and announcements, never a general chat.
+Every member sees what is happening across the club. Department leads and co-leads run their own
+department — they create and assign tasks, publish announcements and review work — while supervising
+all club projects; core members own their assignments and subtasks; and all communication stays
+contextual: task discussions and announcements, never a general chat.
 
 ![Stack](https://img.shields.io/badge/React_18-Vite_5_TS-blue) ![API](https://img.shields.io/badge/Express-TypeScript-green) ![DB](https://img.shields.io/badge/Prisma-PostgreSQL-informational) ![RT](https://img.shields.io/badge/Socket.IO-realtime-purple)
 
@@ -15,18 +16,20 @@ communication stays contextual: task discussions and announcements, never a gene
 | Area | Details |
 |---|---|
 | Auth | Email + password (bcrypt), signed cookie sessions, protected routes, backend authorization on every mutation |
-| Roles | MANAGEMENT, DEPT_LEAD, DEPT_CO_LEAD, MEMBER — all enforced server-side (see permission matrix below) |
+| Roles | LEAD, CO_LEAD, CORE_MEMBER — leads/co-leads are the department authority (identical powers, own department only; no club-wide management role); all enforced server-side (see permission matrix below) |
 | Departments | Fixed single-department membership; every user belongs to exactly one department |
 | Tasks | Create/assign (individual or group), optional coordinator, optional inline responsibilities, tags, optional deadline, optional project |
 | Lifecycle | ASSIGNED → IN_PROGRESS → UNDER_REVIEW → COMPLETED / CHANGES_REQUESTED, with final approval **only** by the original assigner |
 | Subtasks | Coordinator (or creator) delegates, reassigns, accepts or requests changes; unassigned subtasks block review submission |
 | Rejection | Member rejects own assignment with mandatory reason; others continue; rejecter's subtasks become unassigned |
 | Discussions | Per-task text chat with replies, live Socket.IO delivery, participant-only access (backend-enforced), unread counts, @Full Name mentions |
-| Announcements | Club-wide (management) and per-department (leads/co-leads), pinned items, audience notifications |
+| Announcements | Per-department only (leads/co-leads, own department), pinned items, audience notifications; club-wide creation removed — the seeded legacy club-wide item is display-only |
 | Notifications | In-app for all relevant events; **email sent only when a task is assigned** |
-| Dashboard | Role-adaptive: management (club-wide stats), dept leads (scoped), members (assigned / in hand / completed / deadlines) |
+| Dashboard | Role-adaptive: leads/co-leads (own-department stats + per-department progress across ALL departments for supervision), core members (assigned / in hand / completed / deadlines) |
 | Projects | Lightweight grouping with milestones and per-task deadlines |
-| Tests | 60 backend tests covering auth, permissions, full task lifecycle, subtask review loop, rejection, discussions, deadline scan |
+| Theme | Dark/light mode toggle persisted per user (default follows system); solid purple-tinted palette, no gradients |
+| Boot screen | Pixel dot-matrix decoder loading animation ported from the club's Loading-animation-for-sdc repo; ~3.5s, shown once per full page load, click/Esc to skip |
+| Tests | 64 backend tests (see server/src/tests) covering auth, permissions incl. lead/co-lead powers, full task lifecycle, subtask review loop, rejection, discussions, deadline scan |
 
 ## 2. Project structure
 
@@ -38,7 +41,7 @@ SDC_comms/
 │   └── AGENT_CONTEXT.md     # working conventions for contributors
 ├── server/                  # Express + TypeScript API
 │   ├── prisma/schema.prisma # PostgreSQL product schema
-│   ├── prisma/seed.ts       # demo data (14 users, 4 departments, tasks, projects, announcements)
+│   ├── prisma/seed.ts       # demo data (16 users, 4 departments, tasks, projects, announcements)
 │   ├── scripts/make-sqlite-schema.mjs  # derives the SQLite test/demo schema
 │   └── src/
 │       ├── app.ts / index.ts          # express assembly + http + socket.io bootstrap
@@ -49,7 +52,7 @@ SDC_comms/
 │       │                             #  deadline scanner
 │       ├── lib/                      # auth middleware, participants, serializers, constants
 │       ├── sockets/                  # socket.io handlers (rooms + participant checks)
-│       └── tests/                    # vitest suites (60 tests)
+│       └── tests/                    # vitest suites (64 tests)
 └── client/                  # React 18 + Vite SPA
     └── src/
         ├── auth.tsx, api.ts, socket.ts, hooks.ts, types.ts
@@ -73,7 +76,7 @@ SDC_comms/
   (`ASSIGNED|IN_PROGRESS|SUBMITTED|ACCEPTED|CHANGES_REQUESTED`), deadline?, createdById
 - **Message** (taskId, authorId, body, parentId? — replies), **TaskReadState** (unread tracking)
 - **TaskActivity** — immutable history of every meaningful transition
-- **Announcement** (authorId, departmentId null=club-wide, pinned)
+- **Announcement** (authorId, departmentId null=legacy club-wide, pinned) — creation is own-department only
 - **Notification** (userId, type, taskId?/announcementId?, read)
 - **Project** + **Milestone** (light grouping)
 
@@ -85,11 +88,11 @@ on the SQLite test variant — see `DECISIONS.md #14`.
 All endpoints under `/api`, cookie session auth, JSON bodies, errors as `{ "error": "…" }`.
 
 - `POST /auth/login` · `POST /auth/logout` · `GET /auth/me`
-- `GET /departments` · `GET /users?departmentId=` · `GET /tags` · `POST /tags` (leadership)
+- `GET /departments` · `GET /users?departmentId=` · `GET /tags` · `POST /tags` (leads/co-leads)
 - `GET /tasks` (filters: departmentId, status, tagId, q, assigneeId, mine, projectId)
-- `POST /tasks` (leadership; leads only in their own department; emails + notifies each assignee)
-- `GET/PATCH/DELETE /tasks/:id` (PATCH/DELETE: creator only)
-- `POST /tasks/:id/assignees` · `DELETE /tasks/:id/assignees/:userId` · `PUT /tasks/:id/coordinator` (creator)
+- `POST /tasks` (leads/co-leads, own department only; emails + notifies each assignee)
+- `GET/PATCH/DELETE /tasks/:id` (PATCH: creator only; DELETE: creator or lead/co-lead of the task's department — linked notifications purged, no deletion notification)
+- `POST /tasks/:id/assignees` · `DELETE /tasks/:id/assignees/:userId` (creator) · `PUT /tasks/:id/coordinator` (creator or lead/co-lead of the task's department — change or abolish the coordinator)
 - `POST /tasks/:id/submit-assignment` (member's "mark my work complete" on subtask-less tasks)
 - `POST /tasks/:id/submit` (coordinator — requires all subtasks ACCEPTED)
 - `POST /tasks/:id/approve` / `POST /tasks/:id/request-changes` (creator only)
@@ -97,8 +100,8 @@ All endpoints under `/api`, cookie session auth, JSON bodies, errors as `{ "erro
 - `GET /tasks/:id/activity` · `POST /tasks/:id/read`
 - `POST /tasks/:id/subtasks` · `PATCH/DELETE /subtasks/:id` · `POST /subtasks/:id/submit|accept|request-changes`
 - `GET/POST /tasks/:id/messages` · `GET /tasks/:id/unread` (participants only)
-- `GET/POST /announcements` · `GET /notifications` + read endpoints · `GET/POST /projects` (+ milestones)
-- `GET /dashboard` (role-adaptive payload)
+- `GET/POST /announcements` (POST: leads/co-leads, own department only — club-wide creation removed, 403) · `GET /notifications` + read endpoints · `GET/POST /projects` (+ milestones)
+- `GET /dashboard` (role-adaptive: leads/co-leads get own-department stats + all-department progress)
 
 Socket.IO: `task:join`/`task:leave` (participant-checked) → rooms `task:{id}`;
 server pushes `notification:new` (room `user:{id}`), `task:message:new`, `task:update`.
@@ -109,11 +112,15 @@ Full request/response shapes: **docs/CONTRACT.md**.
 
 - Signed stateless cookie session (`cookie-session`), bcrypt password hashing, no public
   registration (accounts are seeded/provisioned — the V1 brief defers the account-creation policy).
-- Backend enforcement on every route: management operates club-wide; DEPT_LEAD/DEPT_CO_LEAD are
-  restricted to their own department for create/assign/announcement; members can only act on their
-  own assignments/subtasks; only the original assigner can edit/delete/approve/request-changes the
-  parent; coordinators manage subtasks but can never approve the parent; discussions are visible to
-  participants only; cross-department tasks are read-only for outsiders.
+- Backend enforcement on every route: LEAD/CO_LEAD operate only in their own department
+  (create/assign, announcements, review) and can additionally delete any task in their department and
+  change or abolish (clear) any task's coordinator — even tasks created by someone else; they also
+  supervise all club projects (read everything; dashboard shows own-department stats plus
+  per-department progress for ALL departments). CORE_MEMBERs can only act on their own
+  assignments/subtasks; the original assigner edits/approves/request-changes the parent (deletion and
+  coordinator changes: creator OR lead/co-lead of the task's department); coordinators manage
+  subtasks but can never approve the parent; discussions are visible to participants only;
+  cross-department tasks are read-only for outsiders.
 - The full matrix is in `docs/CONTRACT.md → Permission matrix`; invariants are test-covered
   (`server/src/tests/permissions.test.ts`).
 
@@ -177,13 +184,13 @@ Password for every account: **`password123`**
 
 | Email | Role |
 |---|---|
-| management@sdc.dev | Management (club-wide) |
-| tech.lead@sdc.dev | Technical dept lead |
-| tech.colead@sdc.dev | Technical dept co-lead |
-| design.lead@sdc.dev / events.lead@sdc.dev / content.lead@sdc.dev | Department leads |
-| arjun@sdc.dev / priya@sdc.dev / dev@sdc.dev | Technical members (Arjun is a task coordinator in the seed) |
-| neha@sdc.dev / rohan@sdc.dev | Design members |
-| ananya@sdc.dev / aditya@sdc.dev / meera@sdc.dev | Events / Content members |
+| tech.lead@sdc.dev / tech.colead@sdc.dev | Technical lead + co-lead (Riya Sharma / Vikram Singh) |
+| design.lead@sdc.dev / design.colead@sdc.dev | Design lead + co-lead (Ishita Rao / Tara Sen) |
+| events.lead@sdc.dev / events.colead@sdc.dev | Events & Operations lead + co-lead (Karan Patel / Ravi Kumar) |
+| content.lead@sdc.dev / content.colead@sdc.dev | Content & Media lead + co-lead (Sneha Iyer / Diya Menon) |
+| arjun@sdc.dev / priya@sdc.dev / dev@sdc.dev | Technical core members (Arjun is a task coordinator in the seed) |
+| neha@sdc.dev / rohan@sdc.dev | Design core members |
+| ananya@sdc.dev / aditya@sdc.dev / meera@sdc.dev | Events / Content core members |
 
 Departments: Technical, Design, Events & Operations, Content & Media. The login screen offers
 one-click demo logins for convenience in development.
@@ -194,12 +201,13 @@ one-click demo logins for convenience in development.
 cd server && npm test
 ```
 
-60 vitest tests run against the derived SQLite schema (no Postgres needed):
+64 vitest tests (see server/src/tests) run against the derived SQLite schema (no Postgres needed):
 
 - `tasks.workflow.test.ts` — full group-task lifecycle (create → coordinate → subtasks → accept →
   submit → approve → COMPLETED) and the auto-review path for subtask-less tasks
-- `permissions.test.ts` — role boundaries (member can't create, lead can't cross departments,
-  only creator approves, coordinator can't approve/edit parent, email-only-on-assignment, …)
+- `permissions.test.ts` — role boundaries (core member can't create, lead can't cross departments,
+  lead/co-lead can delete tasks and change coordinators in their own department, only creator
+  approves, coordinator can't approve/edit parent, email-only-on-assignment, …)
 - `subtasks.review.test.ts` — subtask delegation/validation/accept/request-changes/resubmit loops
 - `discussions.test.ts` — participant-only access, replies, mentions, unread counts
 - `platform.test.ts` — roster/departments/tags/announcements visibility + notifications
@@ -211,15 +219,17 @@ delivery) and the whole flow was exercised end-to-end in a browser walkthrough.
 ## 11. Build results
 
 - `server`: `npm run build` → clean `tsc` output + generated client into `dist/`
-- `client`: `npm run build` → Vite production bundle (~297 kB JS / 34 kB CSS)
-- `npx tsc --noEmit` clean on both packages; test suite 60/60 green
+- `client`: `npm run build` → Vite production bundle (~433 kB JS / 43 kB CSS; the boot screen adds the `motion` animation library)
+- `npx tsc --noEmit` clean on both packages; test suite green (64 tests)
 
 ## 12. Known limitations / open decisions (product-owner input wanted)
 
 - **Account provisioning** is deliberately absent (V1 brief defers it): users are seeded or created
   directly in the DB; roles/department changes need a script or SQL today.
+- Club-wide announcement creation is removed (403): leads/co-leads publish only for their own
+  department; the seeded legacy club-wide welcome item is display-only.
 - Projects are informational grouping (no per-milestone task roll-up); discussion is text-only
-  (no attachments); no dark mode; no i18n; English UI only.
+  (no attachments); no i18n; English UI only.
 - Deadline reminders fire hourly for ≤48h deadlines and are deduped per user+task; there is no
   digest/aggregate email (by design — email is assignment-only).
 - Coordinator cannot reject their own assignment (documented in `DECISIONS.md #6`).

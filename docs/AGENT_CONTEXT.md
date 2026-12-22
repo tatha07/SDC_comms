@@ -34,7 +34,7 @@ identical schema; PostgreSQL remains the product database.
   subtaskDTO, taskCardDTO).
 - Errors: `httpError(status, message)` + `aw()` wrapper from `server/src/lib/errors.ts`.
 - Auth on a request: `requireAuth(req)` from `server/src/lib/auth-middleware.ts`
-  (`req.user` is the AuthUser). Helpers there: `isLeadership`, `isManagement`, `isDeptLead`,
+  (`req.user` is the AuthUser). Helpers there: `isLeadership` (LEAD/CO_LEAD), `isDeptLead`,
   `canOperateInDepartment(user, departmentId)`.
 - Notifications: `notifyMany({userIds, type, title, body, taskId?, announcementId?, excludeUserId?})`
   from `server/src/services/notifications.service.ts`; types from `server/src/lib/constants.ts`.

@@ -1,17 +1,19 @@
 import { useMemo, useState } from 'react';
-import { UserDTO } from '../types';
+import { ROLE_LABEL, UserDTO } from '../types';
 import { Avatar } from './Avatar';
 import { Input } from './Field';
 import { Icons } from './icons';
 
 /** Multi-select member picker with an optional coordinator designation (star). */
-export default function UserPicker({ users, selected, onChange, coordinatorId, onCoordinatorChange, single }: {
+export default function UserPicker({ users, selected, onChange, coordinatorId, onCoordinatorChange, single, lockSelection }: {
   users: UserDTO[];
   selected: string[];
   onChange: (ids: string[]) => void;
   coordinatorId?: string | null;
   onCoordinatorChange?: (id: string | null) => void;
   single?: boolean;
+  /** When true, the selection cannot be toggled — only the coordinator star stays interactive. */
+  lockSelection?: boolean;
 }) {
   const [query, setQuery] = useState('');
   const filtered = useMemo(
@@ -20,6 +22,7 @@ export default function UserPicker({ users, selected, onChange, coordinatorId, o
   );
 
   const toggle = (id: string) => {
+    if (lockSelection) return; // selection fixed (coordinator-only mode)
     if (single) { onChange([id]); return; }
     if (selected.includes(id)) {
       onChange(selected.filter((x) => x !== id));
@@ -42,7 +45,7 @@ export default function UserPicker({ users, selected, onChange, coordinatorId, o
             <Avatar name={u.name} size="sm" />
             <span>
               <div style={{ fontWeight: 600 }}>{u.name}</div>
-              <div className="muted small">{u.role === 'MEMBER' ? 'Member' : u.role === 'DEPT_LEAD' ? 'Dept Lead' : u.role === 'DEPT_CO_LEAD' ? 'Co-Lead' : 'Management'}</div>
+              <div className="muted small">{ROLE_LABEL[u.role] ?? u.role}</div>
             </span>
             {onCoordinatorChange && selected.includes(u.id) && (
               <button

@@ -44,7 +44,7 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
     const res = await member.get('/api/users').query({ departmentId: designId });
     expect(res.status).toBe(200);
     const users = res.body.users as any[];
-    expect(users).toHaveLength(2);
+    expect(users).toHaveLength(3); // lead + co-lead + core member
     expect(users.every((u) => u.department.slug === 'design')).toBe(true);
   });
 
@@ -56,8 +56,8 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
     expect(departments).toHaveLength(2);
     const bySlug: Record<string, any> = {};
     for (const d of departments) bySlug[d.slug] = d;
-    expect(bySlug.technical._count).toMatchObject({ tasks: 0, users: 6 });
-    expect(bySlug.design._count).toMatchObject({ tasks: 0, users: 2 });
+    expect(bySlug.technical._count).toMatchObject({ tasks: 0, users: 5 });
+    expect(bySlug.design._count).toMatchObject({ tasks: 0, users: 3 });
     const names = departments.map((d) => d.name);
     expect([...names].sort()).toEqual(names);
   });
@@ -82,26 +82,29 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
     expect(again.body.tag.name).toBe('urgent');
     expect(await prisma.tag.count()).toBe(1);
 
-    const mgmt = await loginAgent('mgmt@test.dev');
-    const second = await mgmt.post('/api/tags').send({ name: 'backend' });
+    const colead = await loginAgent('colead@test.dev');
+    const second = await colead.post('/api/tags').send({ name: 'backend' });
     expect(second.status).toBe(200);
-    const list = await mgmt.get('/api/tags');
+    const list = await colead.get('/api/tags');
     expect(list.body.tags.map((t: any) => t.name)).toEqual(['backend', 'urgent']);
   });
 
-  it('forbids members from publishing announcements', async () => {
+  it('forbids core members from publishing announcements', async () => {
     const member = await loginAgent('member1@test.dev');
     const res = await member.post('/api/announcements').send({ title: 'Nope', body: 'Nope', departmentId: null });
     expect(res.status).toBe(403);
+    expect(res.body.error).toContain('Core members cannot publish announcements');
     expect(await prisma.announcement.count()).toBe(0);
   });
 
-  it('restricts department leads to their own department', async () => {
+  it('restricts leads to their own department: club-wide and other departments are rejected', async () => {
     const lead = await loginAgent('lead@test.dev');
-    const other = await lead.post('/api/announcements').send({ title: 'X', body: 'Y', departmentId: designId });
-    expect(other.status).toBe(403);
     const clubWide = await lead.post('/api/announcements').send({ title: 'X', body: 'Y', departmentId: null });
     expect(clubWide.status).toBe(403);
+    expect(clubWide.body.error).toBe('Club-wide publishing is not available — choose your department');
+    const other = await lead.post('/api/announcements').send({ title: 'X', body: 'Y', departmentId: designId });
+    expect(other.status).toBe(403);
+    expect(other.body.error).toBe('You can only publish announcements for your own department');
     expect(await prisma.announcement.count()).toBe(0);
   });
 
@@ -128,39 +131,35 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
     expect(designList.body.announcements as any[]).toHaveLength(0);
   });
 
-  it('publishes club-wide announcements from management, notifying the whole club', async () => {
-    const mgmt = await loginAgent('mgmt@test.dev');
-    const post = await mgmt.post('/api/announcements').send({
-      title: 'Club fair',
-      body: 'See you at the fair on Friday.',
-      departmentId: null,
+  it('publishes department announcements from the co-lead, notifying only that department', async () => {
+    const designCoLead = await loginAgent('designcolead@test.dev');
+    const post = await designCoLead.post('/api/announcements').send({
+      title: 'Design crit Friday',
+      body: 'Bring your latest screens for review.',
+      departmentId: designId,
       pinned: true,
     });
     expect(post.status).toBe(200);
-    expect((post.body.announcement as any).department).toBeNull();
+    expect((post.body.announcement as any).department).toMatchObject({ id: designId, slug: 'design' });
     expect((post.body.announcement as any).pinned).toBe(true);
 
-    // a newer, non-pinned club-wide post must NOT overtake the pinned one
-    const second = await mgmt.post('/api/announcements').send({ title: 'Second notice', body: 'Rooms reassigned.', departmentId: null });
+    // a newer, non-pinned post must NOT overtake the pinned one
+    const second = await designCoLead.post('/api/announcements').send({ title: 'Studio time', body: 'Rooms reassigned.', departmentId: designId });
     expect(second.status).toBe(200);
-
-    const techMember = await loginAgent('member2@test.dev');
-    const techList = await techMember.get('/api/announcements');
-    expect((techList.body.announcements as any[]).map((a) => a.title)).toEqual(['Club fair', 'Second notice', 'Tech sprint kickoff']);
 
     const designMember = await loginAgent('designmember@test.dev');
     const designList = await designMember.get('/api/announcements');
-    expect(designList.body.announcements.map((a: any) => a.title)).toEqual(['Club fair', 'Second notice']);
+    expect(designList.body.announcements.map((a: any) => a.title)).toEqual(['Design crit Friday', 'Studio time']);
 
     const notifs = await designMember.get('/api/notifications');
     expect(notifs.status).toBe(200);
-    const clubNotif = (notifs.body.notifications as any[]).find(
+    const critNotif = (notifs.body.notifications as any[]).find(
       (n) => n.type === 'ANNOUNCEMENT_PUBLISHED' && n.announcementId === post.body.announcement.id
     );
-    expect(clubNotif).toBeTruthy();
-    expect(clubNotif.title).toBe('Announcement: Club fair');
-    expect(clubNotif.body).toBe('See you at the fair on Friday.');
-    expect(clubNotif.read).toBe(false);
+    expect(critNotif).toBeTruthy();
+    expect(critNotif.title).toBe('Announcement: Design crit Friday');
+    expect(critNotif.body).toBe('Bring your latest screens for review.');
+    expect(critNotif.read).toBe(false);
     // the technical department post never notified the design audience
     expect((notifs.body.notifications as any[]).some((n) => n.title === 'Announcement: Tech sprint kickoff')).toBe(false);
   });
@@ -172,7 +171,7 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
     expect(items).toHaveLength(2);
     expect(items.every((n) => n.read === false)).toBe(true);
     // newest first
-    expect(items.map((n) => n.title)).toEqual(['Announcement: Second notice', 'Announcement: Club fair']);
+    expect(items.map((n) => n.title)).toEqual(['Announcement: Studio time', 'Announcement: Design crit Friday']);
 
     const readOne = await designMember.post(`/api/notifications/${items[1].id}/read`);
     expect(readOne.status).toBe(200);

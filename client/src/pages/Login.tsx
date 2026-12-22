@@ -5,12 +5,13 @@ import Button from '../components/Button';
 import { Input, Field } from '../components/Field';
 import { Icons } from '../components/icons';
 import { getSocket, closeSocket } from '../socket';
+import ThemeToggle from '../components/ThemeToggle';
 
 const DEMO_ACCOUNTS = [
-  { email: 'management@sdc.dev', label: 'Club Management', desc: 'sees everything, club-wide' },
-  { email: 'tech.lead@sdc.dev', label: 'Tech Lead', desc: 'dept-scoped leadership' },
-  { email: 'tech.colead@sdc.dev', label: 'Tech Co-Lead', desc: 'same powers as lead' },
-  { email: 'arjun@sdc.dev', label: 'Arjun (Member)', desc: 'task assignee + coordinator' },
+  { email: 'tech.lead@sdc.dev', label: 'Tech Lead', desc: 'runs the Technical department' },
+  { email: 'tech.colead@sdc.dev', label: 'Tech Co-Lead', desc: 'same powers as the lead' },
+  { email: 'arjun@sdc.dev', label: 'Arjun (Core Member)', desc: 'assignee + task coordinator' },
+  { email: 'design.lead@sdc.dev', label: 'Design Lead', desc: 'another department' },
 ];
 
 export default function Login() {
@@ -40,11 +41,12 @@ export default function Login() {
   return (
     <div className="login-page">
       <div className="login-card">
+        <div className="login-theme"><ThemeToggle /></div>
         <div className="brand" style={{ marginBottom: 24 }}>
           <div className="brand-mark" style={{ width: 40, height: 40, fontSize: 18, borderRadius: 10 }}>S</div>
           <div>
             <div className="brand-name" style={{ fontSize: 17 }}>SDC Workspace</div>
-            <div className="brand-sub">Software Development Club</div>
+            <div className="brand-sub">SOFTWARE DEVELOPMENT CLUB — V1</div>
           </div>
         </div>
 

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
 import { NOTIFICATION_TYPES, ROLES } from '../lib/constants';
+import { isLeadTeam } from '../lib/auth-middleware';
 import { notifyMany } from '../services/notifications.service';
 import type { AuthUser } from '../lib/auth-middleware';
 
@@ -60,15 +61,20 @@ router.get('/', aw(async (req, res) => {
   res.json({ announcements: (announcements as AnnouncementRow[]).map(announcementDTO) });
 }));
 
-// POST / — MANAGEMENT may publish anywhere (departmentId null = club-wide);
-// DEPT_LEAD/DEPT_CO_LEAD only their own department; members never.
+// POST / — only LEAD/CO_LEAD may publish, and only for their own department
+// (input.departmentId must equal the publisher's). Core members cannot publish,
+// club-wide (departmentId null) is rejected: there is no club-wide role anymore.
 router.post('/', aw(async (req, res) => {
   const user = requireUser(req);
   const input = createSchema.parse(req.body);
 
-  if (user.role === ROLES.MEMBER) throw httpError(403, 'Members cannot publish announcements');
-  if (user.role !== ROLES.MANAGEMENT && input.departmentId !== user.departmentId) {
-    throw httpError(403, 'Department leads can only publish announcements for their own department');
+  if (user.role === ROLES.CORE_MEMBER) throw httpError(403, 'Core members cannot publish announcements');
+  if (!isLeadTeam(user)) throw httpError(403, 'Only leads and co-leads can publish announcements');
+  if (input.departmentId == null) {
+    throw httpError(403, 'Club-wide publishing is not available — choose your department');
+  }
+  if (input.departmentId !== user.departmentId) {
+    throw httpError(403, 'You can only publish announcements for your own department');
   }
 
   if (input.departmentId) {

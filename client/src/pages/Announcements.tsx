@@ -4,15 +4,15 @@ import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import Modal from '../components/Modal';
 import { Badge } from '../components/Badge';
-import { Field, Input, Select, Textarea } from '../components/Field';
+import { Field, Input, Textarea } from '../components/Field';
 import { LoadingBlock } from '../components/Spinner';
 import { Icons } from '../components/icons';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../auth';
 import { api } from '../api';
 import { useData } from '../hooks';
-import { AnnouncementDTO, Department } from '../types';
-import { relTime } from '../utils';
+import { AnnouncementDTO } from '../types';
+import { isLeadTeam, relTime } from '../utils';
 import '../styles/pages-core.css';
 
 type FeedFilter = 'all' | 'club' | 'dept';
@@ -63,13 +63,11 @@ export default function Announcements() {
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
   const [pinned, setPinned] = useState(false);
-  const [audience, setAudience] = useState('');
   const [posting, setPosting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  const isManagement = user?.role === 'MANAGEMENT';
-  const canCompose = !!user && (isManagement || ((user.role === 'DEPT_LEAD' || user.role === 'DEPT_CO_LEAD') && !!user.department));
-  const deptsQ = useData<{ departments: Department[] }>(isManagement ? '/api/departments' : null);
+  // Leads and co-leads publish announcements for their own department only (no club-wide option).
+  const canCompose = !!user && isLeadTeam(user) && !!user.department;
 
   if (!user) return null;
 
@@ -82,7 +80,6 @@ export default function Announcements() {
     setTitle('');
     setBody('');
     setPinned(false);
-    setAudience('');
     setFormError(null);
     setComposeOpen(true);
   };
@@ -100,7 +97,7 @@ export default function Announcements() {
         title: title.trim(),
         body: body.trim(),
         pinned,
-        departmentId: isManagement ? (audience || null) : user.department!.id,
+        departmentId: user.department!.id,
       });
       push('Announcement published', 'success');
       setComposeOpen(false);
@@ -116,7 +113,7 @@ export default function Announcements() {
     <div className="page">
       <PageHeader
         title="Announcements"
-        subtitle="Announcements from club management and your department."
+        subtitle="Announcements from the leads and co-leads of your department."
         actions={canCompose ? (
           <Button variant="primary" icon={<Icons.plus />} onClick={openCompose}>New announcement</Button>
         ) : undefined}
@@ -195,20 +192,9 @@ export default function Announcements() {
               style={{ minHeight: 132 }}
             />
           </Field>
-          {isManagement ? (
-            <Field label="Audience" hint="Club-wide announcements reach every member.">
-              <Select value={audience} onChange={(e) => setAudience(e.target.value)}>
-                <option value="">Club-wide (everyone)</option>
-                {(deptsQ.data?.departments ?? []).map((d) => (
-                  <option key={d.id} value={d.id}>{d.name}</option>
-                ))}
-              </Select>
-            </Field>
-          ) : (
-            <Field label="Audience">
-              <div className="audience-fixed">My department ({user.department?.name})</div>
-            </Field>
-          )}
+          <Field label="Audience" hint="Leads and co-leads publish to their own department.">
+            <div className="audience-fixed">My department ({user.department?.name})</div>
+          </Field>
           <div className="check-row">
             <input
               type="checkbox"

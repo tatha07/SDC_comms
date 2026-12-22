@@ -4,8 +4,9 @@ Product rules came from the V1 brief. Where the brief was silent, we chose the s
 sensible behaviour and documented it here so the product owner can change it later.
 
 1. **Department for every user** — "Every member belongs to exactly one department." We
-   require a department for ALL roles, including MANAGEMENT. Management authority is
-   club-wide regardless of their department; the department is just membership data.
+   require a department for ALL roles. (Historically this included MANAGEMENT, whose authority
+   was club-wide; that role has since been removed — see #20. Leads/co-leads are the department
+   authority.) The department is just membership data.
 2. **No account-creation hierarchy in V1** — no public registration, no role admin UI.
    Accounts exist only via the seed script / DB provisioning. Login page includes demo
    account quick-select purely for local development.
@@ -25,9 +26,10 @@ sensible behaviour and documented it here so the product owner can change it lat
    ASSIGNED, any assignment submitted, or any rejection). There is no separate Blocked
    status, per the brief.
 8. **Discussion visibility** — participants are: original assigner, active assignees,
-   coordinator, subtask assignees (subset of assignees), MANAGEMENT (read+post, club-wide
-   oversight), and the task's department lead/co-lead. Rejected assignees lose access.
-   This is the "authorized leadership where appropriate" interpretation.
+   coordinator, subtask assignees (subset of assignees), and the task's department
+   lead/co-lead. Rejected assignees lose access. This is the "authorized leadership where
+   appropriate" interpretation. (The former MANAGEMENT club-wide oversight clause was removed
+   with the role — see #20.)
 9. **Mentions** — plain-text `@Full Name` exact match among task participants triggers a
    mention notification for that user only. No rich editor in V1.
 10. **Deadline reminders** — an hourly in-app scan notifies creator, active assignees and
@@ -55,4 +57,32 @@ sensible behaviour and documented it here so the product owner can change it lat
 18. **Tasks can link to a project of the same department** at creation or later (creator-only
     patch); the projects feature is grouping + milestones only.
 19. **Deleting a task** hard-deletes it with all subtasks, assignments, messages and
-    activity (confirmation dialog in the UI). No archive in V1.
+    activity (confirmation dialog in the UI). No archive in V1. Linked notifications are purged
+    and no deletion notification is sent (see #22/#24).
+20. **Management role removed** (product decision) — there is no club-wide management role
+    anymore. LEAD and CO_LEAD are the department authority, and everything is department-scoped:
+    "leads can post only in their respective departments." The permission matrix drops the
+    MANAGEMENT column; participants and dashboards drop the management clauses. Supersedes the
+    management clauses of #1 and #8.
+21. **Co-lead has identical powers to lead** — CO_LEAD mirrors LEAD exactly: create/assign,
+    announcements, review, delete, coordinator changes, supervision dashboard. Documented so
+    the co-lead is never silently de-scoped later.
+22. **Lead delete + coordinator abolish/change powers** — `DELETE /api/tasks/:id` and
+    `PUT /api/tasks/:id/coordinator` allow the creator OR the lead/co-lead of the task's
+    department. A lead can delete any task in their department (not just their own) and can
+    change or abolish (clear) the coordinator/assigner of any task in their department, even
+    when someone else created it. Both endpoints were creator-only before.
+23. **Club-wide announcement creation removed** — `POST /api/announcements` with
+    `departmentId: null` returns 403; leads/co-leads publish only for their own department.
+    The seed keeps one legacy pinned club-wide welcome item that stays readable, display-only.
+24. **No notification on task deletion** — when a task is deleted, its linked notifications
+    are purged (so nobody follows a stale link), and no new "task deleted" notification is sent.
+25. **Dashboard supervision scope** — leads/co-leads receive kind `department`: stats for their
+    own department plus `departmentProgress` covering ALL departments, so they supervise all
+    club projects. The `management` dashboard kind no longer exists.
+26. **Boot screen durations compressed** — the pixel dot-matrix decoder loading animation was
+    ported from the club's Loading-animation-for-sdc repo, whose original demo loop ran ~12s;
+    the app plays a compressed ~3.5s cut once per full page load, and click/Esc skips it.
+27. **Theme: solid tokens, no gradients** — dark/light mode is implemented with solid colour
+    tokens switched via a `data-theme` attribute (persisted per user; default follows the
+    system). The palette is purple-tinted and deliberately gradient-free.

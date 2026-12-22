@@ -7,7 +7,6 @@ import { setEmailMock, emailLog } from '../services/email.service';
 type Agent = Awaited<ReturnType<typeof loginAgent>>;
 
 describe('task permissions', () => {
-  let mgmt: Agent;
   let lead: Agent;
   let colead: Agent;
   let member1: Agent;
@@ -18,7 +17,6 @@ describe('task permissions', () => {
   let techDeptId = '';
   let designDeptId = '';
   let leadId = '';
-  let mgmtId = '';
   let member1Id = '';
   let member2Id = '';
   let member3Id = '';
@@ -31,13 +29,11 @@ describe('task permissions', () => {
     setEmailMock();
     const ids = await seedTestUsers();
     leadId = ids['lead@test.dev'];
-    mgmtId = ids['mgmt@test.dev'];
     member1Id = ids['member1@test.dev'];
     member2Id = ids['member2@test.dev'];
     member3Id = ids['member3@test.dev'];
     designLeadId = ids['designlead@test.dev'];
     designMemberId = ids['designmember@test.dev'];
-    mgmt = await loginAgent('mgmt@test.dev');
     lead = await loginAgent('lead@test.dev');
     colead = await loginAgent('colead@test.dev');
     member1 = await loginAgent('member1@test.dev');
@@ -69,18 +65,6 @@ describe('task permissions', () => {
       assigneeIds: [designMemberId],
     });
     expect(res.status).toBe(403);
-  });
-
-  it('management can create tasks in any department', async () => {
-    const res = await mgmt.post('/api/tasks').send({
-      title: 'Cross-dept',
-      departmentId: designDeptId,
-      assigneeIds: [designMemberId],
-    });
-    expect(res.status).toBe(200);
-    expect(res.body.task.status).toBe('ASSIGNED');
-    expect(res.body.task.department.slug).toBe('design');
-    expect(res.body.task.isCreator).toBe(true);
   });
 
   it('assignees must belong to the task department (403)', async () => {
@@ -156,7 +140,7 @@ describe('task permissions', () => {
     expect(res.status).toBe(403);
   });
 
-  it('only the original creator can approve (403 for everyone else, incl. management)', async () => {
+  it('only the original creator can approve (403 for everyone else, incl. the co-lead)', async () => {
     const res0 = await lead.post('/api/tasks').send({
       title: 'Review gate',
       departmentId: techDeptId,
@@ -167,7 +151,7 @@ describe('task permissions', () => {
     expect(res1.status).toBe(200);
     expect(res1.body.task.status).toBe('UNDER_REVIEW');
 
-    for (const agent of [member1, member2, member3, mgmt, colead]) {
+    for (const agent of [member1, member2, member3, colead]) {
       const res = await agent.post(`/api/tasks/${id}/approve`);
       expect(res.status).toBe(403);
     }
@@ -263,7 +247,7 @@ describe('task permissions', () => {
     expect(res4.status).toBe(403);
   });
 
-  it('delete is creator-only (cascades everything)', async () => {
+  it('co-lead can delete a task in their department (lead-created), cascading + purging notifications', async () => {
     const res0 = await lead.post('/api/tasks').send({
       title: 'Doomed',
       departmentId: techDeptId,
@@ -271,29 +255,104 @@ describe('task permissions', () => {
       subtasks: [{ title: 'Doomed sub', assigneeId: member1Id }],
     });
     const id = res0.body.task.id;
-    const res = await member1.delete(`/api/tasks/${id}`);
-    expect(res.status).toBe(403);
-    const res2 = await mgmt.delete(`/api/tasks/${id}`);
-    expect(res2.status).toBe(403);
-    const res3 = await lead.delete(`/api/tasks/${id}`);
-    expect(res3.status).toBe(204);
+    expect(await prisma.notification.count({ where: { taskId: id } })).toBeGreaterThanOrEqual(1);
+    const res = await colead.delete(`/api/tasks/${id}`);
+    expect(res.status).toBe(204);
     const gone = await lead.get(`/api/tasks/${id}`);
     expect(gone.status).toBe(404);
+    expect(await prisma.taskAssignment.count({ where: { taskId: id } })).toBe(0);
+    expect(await prisma.subtask.count({ where: { taskId: id } })).toBe(0);
+    expect(await prisma.notification.count({ where: { taskId: id } })).toBe(0); // linked notifications purged
   });
 
-  it('management dashboard is club-wide; dept-lead dashboard is department-scoped', async () => {
-    const res = await mgmt.get('/api/dashboard');
-    expect(res.status).toBe(200);
-    expect(res.body.kind).toBe('management');
-    expect(res.body.scope).toBe('club');
-    expect(res.body.stats.total).toBeGreaterThanOrEqual(6);
-    expect(res.body.departmentProgress.length).toBeGreaterThanOrEqual(2);
+  it('lead can delete a task created by the co-lead in the same department (204)', async () => {
+    const res0 = await colead.post('/api/tasks').send({
+      title: 'Colead creation',
+      departmentId: techDeptId,
+      assigneeIds: [member2Id],
+    });
+    expect(res0.status).toBe(200);
+    const res = await lead.delete(`/api/tasks/${res0.body.task.id}`);
+    expect(res.status).toBe(204);
+  });
 
+  it('lead cannot delete (or re-coordinate) a cross-department task (403)', async () => {
+    const res0 = await designLead.post('/api/tasks').send({
+      title: 'Design-only',
+      departmentId: designDeptId,
+      assigneeIds: [designMemberId],
+    });
+    const id = res0.body.task.id;
+    const res = await lead.delete(`/api/tasks/${id}`);
+    expect(res.status).toBe(403);
+    const res2 = await colead.delete(`/api/tasks/${id}`);
+    expect(res2.status).toBe(403);
+    const res3 = await lead.put(`/api/tasks/${id}/coordinator`).send({ coordinatorId: designMemberId });
+    expect(res3.status).toBe(403);
+    expect(await prisma.task.count({ where: { id } })).toBe(1);
+  });
+
+  it('core member cannot delete a task (403)', async () => {
+    const res0 = await lead.post('/api/tasks').send({
+      title: 'Member proof',
+      departmentId: techDeptId,
+      assigneeIds: [member1Id],
+    });
+    const id = res0.body.task.id;
+    const res = await member1.delete(`/api/tasks/${id}`);
+    expect(res.status).toBe(403);
+    expect(await prisma.task.count({ where: { id } })).toBe(1);
+  });
+
+  it('co-lead can set and abolish the coordinator for a task in their department (not the creator)', async () => {
+    const res0 = await lead.post('/api/tasks').send({
+      title: 'Coordinator swap',
+      departmentId: techDeptId,
+      assigneeIds: [member1Id, member2Id],
+    });
+    const id = res0.body.task.id;
+    const res = await colead.put(`/api/tasks/${id}/coordinator`).send({ coordinatorId: member2Id });
+    expect(res.status).toBe(200);
+    expect(res.body.task.coordinatorId).toBe(member2Id);
+    expect(res.body.task.coordinatorName).toBe('Manoj Member');
+
+    const res2 = await colead.put(`/api/tasks/${id}/coordinator`).send({ coordinatorId: null });
+    expect(res2.status).toBe(200);
+    expect(res2.body.task.coordinatorId).toBeNull();
+    expect(res2.body.task.coordinatorName).toBeNull();
+  });
+
+  it('core member cannot change the coordinator (403)', async () => {
+    const res0 = await lead.post('/api/tasks').send({
+      title: 'Coord off-limits',
+      departmentId: techDeptId,
+      assigneeIds: [member1Id, member2Id],
+    });
+    const id = res0.body.task.id;
+    const res = await member1.put(`/api/tasks/${id}/coordinator`).send({ coordinatorId: member2Id });
+    expect(res.status).toBe(403);
+    const res2 = await member1.put(`/api/tasks/${id}/coordinator`).send({ coordinatorId: null });
+    expect(res2.status).toBe(403);
+    expect((await lead.get(`/api/tasks/${id}`)).body.task.coordinatorId).toBeNull();
+  });
+
+  it('lead dashboard: department stats while supervising every club project', async () => {
+    const res = await lead.get('/api/dashboard');
+    expect(res.status).toBe(200);
+    expect(res.body.kind).toBe('department');
+    expect(res.body.scope.department.slug).toBe('technical');
+    expect(res.body.stats.total).toBeGreaterThanOrEqual(6);
+    expect(res.body.departmentProgress).toHaveLength(2); // technical + design
+    const bySlug: Record<string, any> = {};
+    for (const d of res.body.departmentProgress) bySlug[d.department.slug] = d;
+    expect(bySlug.technical.total).toBeGreaterThanOrEqual(6);
+    expect(bySlug.design.total).toBeGreaterThanOrEqual(1);
     const res2 = await designLead.get('/api/dashboard');
     expect(res2.status).toBe(200);
     expect(res2.body.kind).toBe('department');
-    expect(res2.body.scope.department.id).toBe(designDeptId);
-    expect(res2.body.stats.total).toBeLessThan(res.body.stats.total); // only the design task
+    expect(res2.body.scope.department.slug).toBe('design');
+    expect(res2.body.stats.total).toBeLessThan(res.body.stats.total); // design only
+    expect(res2.body.departmentProgress).toHaveLength(2); // still supervises all club projects
   });
 
   it('projects: leadership creates in own dept; members cannot; milestones scoped', async () => {

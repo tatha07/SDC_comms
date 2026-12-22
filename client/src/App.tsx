@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from './auth';
 import Layout from './components/Layout';
+import BootScreen from './components/boot/BootScreen';
 import Login from './pages/Login';
 import Dashboard from './pages/Dashboard';
 import Tasks from './pages/Tasks';
@@ -21,6 +23,12 @@ function Protected() {
 }
 
 export default function App() {
+  // Club boot animation gate: plays once (~3.6s) on first load, skippable.
+  // The AuthProvider lives in main.tsx OUTSIDE App, so the /auth/me session
+  // fetch already runs in the background while the boot screen is up.
+  const [booted, setBooted] = useState(false);
+  if (!booted) return <BootScreen onComplete={() => setBooted(true)} />;
+
   return (
     <Routes>
       <Route path="/login" element={<Login />} />

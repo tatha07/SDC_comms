@@ -48,20 +48,22 @@ async function main(): Promise<void> {
   // ---------- users ----------
   interface USeed { name: string; email: string; role: string; dept: string; }
   const usersSeed: USeed[] = [
-    { name: 'Aarav Mehta', email: 'management@sdc.dev', role: 'MANAGEMENT', dept: tech.id },
-    { name: 'Riya Sharma', email: 'tech.lead@sdc.dev', role: 'DEPT_LEAD', dept: tech.id },
-    { name: 'Vikram Singh', email: 'tech.colead@sdc.dev', role: 'DEPT_CO_LEAD', dept: tech.id },
-    { name: 'Arjun Nair', email: 'arjun@sdc.dev', role: 'MEMBER', dept: tech.id },
-    { name: 'Priya Verma', email: 'priya@sdc.dev', role: 'MEMBER', dept: tech.id },
-    { name: 'Dev Malhotra', email: 'dev@sdc.dev', role: 'MEMBER', dept: tech.id },
-    { name: 'Ishita Rao', email: 'design.lead@sdc.dev', role: 'DEPT_LEAD', dept: design.id },
-    { name: 'Neha Kulkarni', email: 'neha@sdc.dev', role: 'MEMBER', dept: design.id },
-    { name: 'Rohan Gupta', email: 'rohan@sdc.dev', role: 'MEMBER', dept: design.id },
-    { name: 'Karan Patel', email: 'events.lead@sdc.dev', role: 'DEPT_LEAD', dept: events.id },
-    { name: 'Ananya Iyer', email: 'ananya@sdc.dev', role: 'MEMBER', dept: events.id },
-    { name: 'Sneha Iyer', email: 'content.lead@sdc.dev', role: 'DEPT_LEAD', dept: content.id },
-    { name: 'Aditya Rao', email: 'aditya@sdc.dev', role: 'MEMBER', dept: content.id },
-    { name: 'Meera Joshi', email: 'meera@sdc.dev', role: 'MEMBER', dept: content.id },
+    { name: 'Riya Sharma', email: 'tech.lead@sdc.dev', role: 'LEAD', dept: tech.id },
+    { name: 'Vikram Singh', email: 'tech.colead@sdc.dev', role: 'CO_LEAD', dept: tech.id },
+    { name: 'Arjun Nair', email: 'arjun@sdc.dev', role: 'CORE_MEMBER', dept: tech.id },
+    { name: 'Priya Verma', email: 'priya@sdc.dev', role: 'CORE_MEMBER', dept: tech.id },
+    { name: 'Dev Malhotra', email: 'dev@sdc.dev', role: 'CORE_MEMBER', dept: tech.id },
+    { name: 'Ishita Rao', email: 'design.lead@sdc.dev', role: 'LEAD', dept: design.id },
+    { name: 'Tara Sen', email: 'design.colead@sdc.dev', role: 'CO_LEAD', dept: design.id },
+    { name: 'Neha Kulkarni', email: 'neha@sdc.dev', role: 'CORE_MEMBER', dept: design.id },
+    { name: 'Rohan Gupta', email: 'rohan@sdc.dev', role: 'CORE_MEMBER', dept: design.id },
+    { name: 'Karan Patel', email: 'events.lead@sdc.dev', role: 'LEAD', dept: events.id },
+    { name: 'Ravi Kumar', email: 'events.colead@sdc.dev', role: 'CO_LEAD', dept: events.id },
+    { name: 'Ananya Iyer', email: 'ananya@sdc.dev', role: 'CORE_MEMBER', dept: events.id },
+    { name: 'Sneha Iyer', email: 'content.lead@sdc.dev', role: 'LEAD', dept: content.id },
+    { name: 'Diya Menon', email: 'content.colead@sdc.dev', role: 'CO_LEAD', dept: content.id },
+    { name: 'Aditya Rao', email: 'aditya@sdc.dev', role: 'CORE_MEMBER', dept: content.id },
+    { name: 'Meera Joshi', email: 'meera@sdc.dev', role: 'CORE_MEMBER', dept: content.id },
   ];
   const users: Record<string, string> = {};
   for (const u of usersSeed) {
@@ -78,7 +80,7 @@ async function main(): Promise<void> {
   ];
   const tags: Record<string, string> = {};
   for (const [name, color] of tagSpecs) {
-    const t = await prisma.tag.create({ data: { name, color, createdBy: users['Aarav Mehta'] } });
+    const t = await prisma.tag.create({ data: { name, color, createdBy: users['Riya Sharma'] } });
     tags[name] = t.id;
   }
 
@@ -230,13 +232,13 @@ async function main(): Promise<void> {
   });
   await log(t5.id, 'CHANGES_REQUESTED', users['Vikram Singh'], 'Rollback plan is thin — needs concrete timing per step.');
 
-  // ---------- Task 6: management-assigned cross-department task ----------
+  // ---------- Task 6: content-department task assigned by the content lead ----------
   const t6 = await prisma.task.create({
     data: {
       title: 'Quarterly club report Q1',
       description: 'Compile each department contribution into the quarterly report for the faculty advisor.',
       departmentId: content.id,
-      createdById: users['Aarav Mehta'],
+      createdById: users['Sneha Iyer'],
       status: 'ASSIGNED',
       deadline: days(12),
     },
@@ -248,15 +250,17 @@ async function main(): Promise<void> {
     ],
   });
   await prisma.taskTag.createMany({ data: [{ taskId: t6.id, tagId: tags['Documentation'] }] });
-  await log(t6.id, 'CREATED', users['Aarav Mehta'], 'Task created and assigned to Sneha Iyer, Meera Joshi');
+  await log(t6.id, 'CREATED', users['Sneha Iyer'], 'Task created and assigned to Sneha Iyer, Meera Joshi');
 
   // ---------- announcements ----------
   await prisma.announcement.createMany({
     data: [
       {
+        // Legacy seed item: club-wide on purpose. New club-wide posts can no longer be
+        // created via the API — publishing is department-scoped for leads/co-leads now.
         title: 'Welcome to SDC Workspace V1',
         body: 'The club now runs tasks, reviews and announcements in one place. Explore your dashboard, check your assigned tasks and set a habit of closing the loop with your department lead.',
-        authorId: users['Aarav Mehta'],
+        authorId: users['Riya Sharma'],
         pinned: true,
       },
       {
@@ -284,7 +288,7 @@ async function main(): Promise<void> {
   });
 
   console.log('Seed complete.');
-  console.log(`Demo login: management@sdc.dev / ${DEMO_PASSWORD} (see README for all accounts)`);
+  console.log(`Demo login: tech.lead@sdc.dev / ${DEMO_PASSWORD} (see README for all accounts)`);
 }
 
 main()

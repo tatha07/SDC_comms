@@ -2,14 +2,13 @@
 // in the database (see docs/CONTRACT.md) and validated with zod at the edges.
 
 export const ROLES = {
-  MANAGEMENT: 'MANAGEMENT',
-  DEPT_LEAD: 'DEPT_LEAD',
-  DEPT_CO_LEAD: 'DEPT_CO_LEAD',
-  MEMBER: 'MEMBER',
+  LEAD: 'LEAD',
+  CO_LEAD: 'CO_LEAD',
+  CORE_MEMBER: 'CORE_MEMBER',
 } as const;
 export type Role = (typeof ROLES)[keyof typeof ROLES];
 
-export const LEADERSHIP_ROLES: string[] = [ROLES.MANAGEMENT, ROLES.DEPT_LEAD, ROLES.DEPT_CO_LEAD];
+export const LEADERSHIP_ROLES: string[] = [ROLES.LEAD, ROLES.CO_LEAD];
 
 export const TASK_STATUSES = ['ASSIGNED', 'IN_PROGRESS', 'UNDER_REVIEW', 'CHANGES_REQUESTED', 'COMPLETED'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];

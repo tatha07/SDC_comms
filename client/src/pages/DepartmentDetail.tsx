@@ -17,10 +17,9 @@ import '../styles/pages-core.css';
 const STATUS_FILTERS: TaskStatus[] = ['ASSIGNED', 'IN_PROGRESS', 'UNDER_REVIEW', 'CHANGES_REQUESTED', 'COMPLETED'];
 
 const ROLE_ORDER: Record<string, number> = {
-  DEPT_LEAD: 0,
-  DEPT_CO_LEAD: 1,
-  MANAGEMENT: 2,
-  MEMBER: 3,
+  LEAD: 0,
+  CO_LEAD: 1,
+  CORE_MEMBER: 2,
 };
 
 export default function DepartmentDetail() {

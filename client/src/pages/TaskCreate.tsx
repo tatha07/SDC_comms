@@ -11,6 +11,7 @@ import TagPicker from '../components/TagPicker';
 import UserPicker from '../components/UserPicker';
 import { Icons } from '../components/icons';
 import { Department, ProjectDTO, Tag, TaskDetailDTO, UserDTO, isLeadershipRole } from '../types';
+import { isLeadTeam } from '../utils';
 import '../styles/pages-tasks.css';
 
 interface SubtaskDraft {
@@ -47,30 +48,22 @@ export default function TaskCreate() {
   const tags = tagsData?.tags ?? [];
   const deptProjects = (projectsData?.projects ?? []).filter((p) => p.department.id === departmentId);
 
-  const isManagement = user?.role === 'MANAGEMENT';
-  const isLockedDept = !isManagement; // DEPT_LEAD / DEPT_CO_LEAD may only create in their own department
+  const isLockedDept = isLeadTeam(user); // LEAD / CO_LEAD may only create in their own department
 
-  // Members cannot create tasks — bounce them back with a toast.
+  // Core members cannot create tasks — bounce them back with a toast.
   useEffect(() => {
     if (!authLoading && user && !isLeadershipRole(user.role)) {
-      toast.push('Only leadership can create tasks', 'error');
+      toast.push('Only leads and co-leads can create tasks', 'error');
       navigate('/tasks', { replace: true });
     }
   }, [authLoading, user, navigate, toast]);
 
-  // Department leads/co-leads are locked to their own department.
+  // Leads/co-leads are locked to their own department.
   useEffect(() => {
-    if (user && (user.role === 'DEPT_LEAD' || user.role === 'DEPT_CO_LEAD')) {
+    if (user && isLeadTeam(user)) {
       setDepartmentId(user.department?.id ?? '');
     }
   }, [user]);
-
-  // Management defaults to the first department in the roster.
-  useEffect(() => {
-    if (user?.role === 'MANAGEMENT' && !departmentId && departments.length > 0) {
-      setDepartmentId(departments[0].id);
-    }
-  }, [user, departmentId, departments]);
 
   const { data: usersData, loading: usersLoading } = useData<{ users: UserDTO[] }>(
     departmentId ? `/api/users?departmentId=${departmentId}` : null

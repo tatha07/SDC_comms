@@ -32,7 +32,7 @@ model User {
   email        String   @unique
   name         String
   passwordHash String
-  // MANAGEMENT | DEPT_LEAD | DEPT_CO_LEAD | MEMBER (validated in app layer)
+  // LEAD | CO_LEAD | CORE_MEMBER (validated in app layer)
   role         String
   departmentId String
   createdAt    DateTime @default(now())

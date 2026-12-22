@@ -27,6 +27,7 @@ export default function TaskCard({ task }: { task: TaskCardDTO }) {
           {task.projectName && <span className="tag-chip">{task.projectName}</span>}
         </div>
         <div className="task-meta">
+          <span className="mono muted">#{task.id.slice(0, 6)}</span>
           <span>{task.department.name}</span>
           <span>· created by {task.creatorName}</span>
           {task.coordinatorName && <span>· coord. {task.coordinatorName}</span>}

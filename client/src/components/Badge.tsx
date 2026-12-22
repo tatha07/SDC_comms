@@ -15,8 +15,8 @@ export function StatusBadge({ status }: { status: TaskStatus | SubtaskStatus | A
 
 export function RoleBadge({ role }: { role: string }) {
   const tone: Tone =
-    role === 'MANAGEMENT' ? 'indigo' : role === 'DEPT_LEAD' ? 'amber' : role === 'DEPT_CO_LEAD' ? 'orange' : 'gray';
+    role === 'LEAD' ? 'amber' : role === 'CO_LEAD' ? 'orange' : 'gray';
   const label =
-    role === 'MANAGEMENT' ? 'Management' : role === 'DEPT_LEAD' ? 'Dept Lead' : role === 'DEPT_CO_LEAD' ? 'Co-Lead' : 'Member';
+    role === 'LEAD' ? 'Lead' : role === 'CO_LEAD' ? 'Co-Lead' : 'Core Member';
   return <span className={`badge ${tone}`}>{label}</span>;
 }

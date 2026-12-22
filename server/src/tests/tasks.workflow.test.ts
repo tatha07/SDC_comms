@@ -370,8 +370,13 @@ describe('task workflow (end-to-end)', () => {
     expect(res.body.stats.completed).toBeGreaterThanOrEqual(3);
     expect(res.body.stats.underReview).toBeGreaterThanOrEqual(1);
     expect(res.body.stats.rejectedAssignments).toBeGreaterThanOrEqual(1);
-    expect(res.body.departmentProgress).toHaveLength(1);
-    expect(res.body.departmentProgress[0].department.id).toBe(techDeptId);
+    // departmentProgress spans ALL departments — leads supervise every club project
+    expect(res.body.departmentProgress).toHaveLength(2);
+    const techProgress = res.body.departmentProgress.find(
+      (d: { department: { id: string }; total: number }) => d.department.id === techDeptId,
+    );
+    expect(techProgress).toBeDefined();
+    expect(techProgress.total).toBeGreaterThanOrEqual(6);
     expect(res.body.recentActivity.length).toBeGreaterThan(0);
     expect(res.body.recentActivity.length).toBeLessThanOrEqual(12);
     expect(res.body.upcomingDeadlines.length).toBeGreaterThanOrEqual(1);

@@ -20,16 +20,14 @@ export interface AuthUser {
   department: { id: string; name: string; slug: string };
 }
 
+/** LEAD or CO_LEAD — the leadership profiles that run a department. */
 export function isLeadership(user: AuthUser | undefined | null): boolean {
   return !!user && LEADERSHIP_ROLES.includes(user.role);
 }
 
-export function isManagement(user: AuthUser | undefined | null): boolean {
-  return user?.role === ROLES.MANAGEMENT;
-}
-
-export function isDeptLead(user: AuthUser | undefined | null): boolean {
-  return !!user && (user.role === ROLES.DEPT_LEAD || user.role === ROLES.DEPT_CO_LEAD);
+/** LEAD or CO_LEAD — identical powers, so they are checked together. */
+export function isLeadTeam(user: AuthUser | undefined | null): boolean {
+  return !!user && (user.role === ROLES.LEAD || user.role === ROLES.CO_LEAD);
 }
 
 export function requireAuth(req: Request): AuthUser {
@@ -41,9 +39,7 @@ export function requireAuth(req: Request): AuthUser {
   return req.user;
 }
 
-// Leadership may operate in any department; dept leads/co-leads only in their own.
+// There is no club-wide role anymore: leads/co-leads operate ONLY in their own department.
 export function canOperateInDepartment(user: AuthUser, departmentId: string): boolean {
-  if (user.role === ROLES.MANAGEMENT) return true;
-  if (user.role === ROLES.DEPT_LEAD || user.role === ROLES.DEPT_CO_LEAD) return user.departmentId === departmentId;
-  return false;
+  return isLeadTeam(user) && user.departmentId === departmentId;
 }

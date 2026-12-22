@@ -11,35 +11,38 @@ This document is the single source of truth shared by all modules. Read it fully
 
 ## Roles
 
-`MANAGEMENT | DEPT_LEAD | DEPT_CO_LEAD | MEMBER` (string column `User.role`)
+`LEAD | CO_LEAD | CORE_MEMBER` (string column `User.role`)
 
 Every user belongs to **exactly one** department (`User.departmentId` is required). Membership is fixed in V1.
 
-Leadership = MANAGEMENT, DEPT_LEAD, DEPT_CO_LEAD.
+Leadership = LEAD, CO_LEAD. The co-lead has **identical powers** to the lead. There is no
+club-wide management role anymore — everything is department-scoped: leads can post only in
+their respective departments.
 
 ### Permission matrix (enforced on the backend, in services)
 
-| Action | MANAGEMENT | DEPT_LEAD / DEPT_CO_LEAD | MEMBER |
-|---|---|---|---|
-| View all tasks/departments | yes | yes | yes |
-| Create task in department X | any dept | **only own dept** | never |
-| Assign task | yes (any dept) | own dept only | never |
-| Edit parent task / deadline / assignees / coordinator | creator only | creator only | never |
-| Delete task | creator only | creator only | never |
-| Review + approve parent task | creator (original assigner) only | creator only | never |
-| Create/manage subtasks within a task | creator, or task coordinator | creator, or coordinator | never (may only submit own subtask) |
-| Reject own assignment (reason mandatory) | if assignee | if assignee | yes (unless they are the coordinator) |
-| Post in discussion | participants (see below) | participants | participants |
-| Publish club-wide announcement | yes | no | no |
-| Publish dept announcement | any dept | own dept only | no |
-| Receive dashboard | club-wide stats | dept-scoped stats | personal |
-| Read discussions of unrelated tasks | MANAGEMENT may read all; DEPT_LEAD/CO_LEAD may read their own dept's tasks | own dept's tasks | no |
+| Action | LEAD / CO_LEAD | CORE_MEMBER |
+|---|---|---|
+| View all tasks/departments | yes | yes |
+| Create task in department X | **only own dept** | never |
+| Assign task | own dept only | never |
+| Edit parent task / deadline / assignees | creator only | never |
+| Delete task | creator, or LEAD/CO_LEAD of the task's department | never |
+| Change or abolish (clear) coordinator | creator, or LEAD/CO_LEAD of the task's department | never |
+| Review + approve parent task | creator (original assigner) only | never |
+| Create/manage subtasks within a task | creator, or task coordinator | never (may only submit own subtask) |
+| Reject own assignment (reason mandatory) | if assignee | yes (unless they are the coordinator) |
+| Post in discussion | participants (see below) | participants |
+| Publish club-wide announcement | never — creation removed (403) | no |
+| Publish dept announcement | own dept only | no |
+| Receive dashboard | own-dept stats + departmentProgress across ALL departments (supervision) | personal |
+| Read discussions of unrelated tasks | own dept's tasks | no (participants only) |
 
 "Creator" = the user in `Task.createdById` (the original assigner). The coordinator is `Task.coordinatorId` and must be one of the task's active assignees.
 
 ### Task participants (discussion access + notification fan-out)
 
-Participants of a task = original assigner (`createdById`) + ACTIVE (non-rejected) assignees + coordinator + MANAGEMENT users + DEPT_LEAD/DEPT_CO_LEAD of the task's department. Subtask assignees are always drawn from parent assignees, so they are covered by "active assignees".
+Participants of a task = original assigner (`createdById`) + ACTIVE (non-rejected) assignees + coordinator + LEAD/CO_LEAD of the task's department. (The former club-wide management clause was removed with the role.) Subtask assignees are always drawn from parent assignees, so they are covered by "active assignees".
 
 ## Data model (prisma/schema.prisma)
 
@@ -48,7 +51,8 @@ Status values are plain strings, validated with zod in services.
 - `Task.status`: `ASSIGNED | IN_PROGRESS | UNDER_REVIEW | CHANGES_REQUESTED | COMPLETED`
 - `TaskAssignment.status`: `ACTIVE | SUBMITTED | REJECTED`
 - `Subtask.status`: `ASSIGNED | IN_PROGRESS | SUBMITTED | ACCEPTED | CHANGES_REQUESTED`
-- Announcement `departmentId = null` means club-wide.
+- Announcement `departmentId = null` means club-wide — legacy display-only: creation now accepts
+  only the author's own department (see Announcements).
 
 ## Task lifecycle (state machine)
 
@@ -92,15 +96,16 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 ### Tasks
 - `GET /tasks?departmentId=&status=&tagId=&q=&assigneeId=&mine=1&projectId=` → `{tasks: TaskCardDTO[]}`
   `TaskCardDTO = {id, title, status, department {id,name,slug}, createdById, creatorName, deadline, tags: Tag[], assignees: {id,name}[], coordinatorName?, assignmentCount, submittedCount, acceptedSubtasks, totalSubtasks, projectId?, createdAt, updatedAt}`
-- `POST /tasks` leadership (dept-scoped) `{title, description, departmentId, deadline?, tagIds?: string[], assigneeIds: string[], coordinatorId?, subtasks?: [{title, description?, assigneeId?, deadline?}]}` → `{task: TaskDetailDTO}`
+- `POST /tasks` leadership (leads/co-leads, own dept only) `{title, description, departmentId, deadline?, tagIds?: string[], assigneeIds: string[], coordinatorId?, subtasks?: [{title, description?, assigneeId?, deadline?}]}` → `{task: TaskDetailDTO}`
   Creates TaskAssignment(ACTIVE) per assignee, notifies + EMAILS each assignee, logs activity, auto-status ASSIGNED. If coordinatorId set it must be in assigneeIds.
 - `GET /tasks/:id` → `{task: TaskDetailDTO}` (club-wide read). `TaskDetailDTO` = TaskCardDTO + `{description, assignments: TaskAssignmentDTO[], subtasks: SubtaskDTO[], project?, myAssignment?, coordinatorId, isCoordinator, isCreator}`
   `TaskAssignmentDTO = {id, user: UserDTO, status, rejectionReason?, rejectedAt?}`; `SubtaskDTO = {id, title, description, assignee?: UserDTO, status, deadline?, tags: Tag[], createdById, createdAt, updatedAt}`
 - `PATCH /tasks/:id` creator only — `{title?, description?, deadline?, departmentId?, tagIds?}`
-- `DELETE /tasks/:id` creator only → 204 (cascades)
+- `DELETE /tasks/:id` creator OR lead/co-lead of the task's department → 204 (cascades; linked
+  notifications are purged; no new notification is sent for deletion)
 - `POST /tasks/:id/assignees` creator only `{userIds: string[]}` (not already assigned) → task detail
 - `DELETE /tasks/:id/assignees/:userId` creator only (cannot remove coordinator unless coordinatorId cleared first)
-- `PUT /tasks/:id/coordinator` creator only `{coordinatorId | null}` (must be active assignee when non-null)
+- `PUT /tasks/:id/coordinator` creator OR lead/co-lead of the task's department `{coordinatorId | null}` (must be active assignee when non-null; `null` abolishes/clears the coordinator)
 - `POST /tasks/:id/reject` self-assignee, not coordinator, not already rejected; their subtasks become unassigned; `{reason}` (min 3 chars) → assignment REJECTED, notify creator+coordinator, activity log
 - `POST /tasks/:id/submit-assignment` — assignee marks their OWN assignment complete (ACTIVE → SUBMITTED, notify creator; triggers the auto-review rule below). Only for tasks WITHOUT subtasks (with subtasks, members submit subtasks instead).
 - `POST /tasks/:id/submit` (submit for final review) coordinator only; requires status IN_PROGRESS/CHANGES_REQUESTED and every subtask ACCEPTED (no unassigned subtasks) → UNDER_REVIEW, notify creator + activity + `task:update` socket event. (When a task has no subtasks the transition to UNDER_REVIEW happens automatically when every ACTIVE assignment is SUBMITTED — no manual submit needed.)
@@ -111,7 +116,7 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 
 ### Subtasks
 - `POST /tasks/:id/subtasks` coordinator or task creator `{title, description?, assigneeId? (must be ACTIVE parent assignee), deadline?, tagIds?}`
-- `PATCH /subtasks/:id` coordinator or task creator `{title?, description?, deadline?, assigneeId?}` (reassign/management within scope)
+- `PATCH /subtasks/:id` coordinator or task creator `{title?, description?, deadline?, assigneeId?}` (reassignment within scope)
 - `DELETE /subtasks/:id` coordinator or task creator
 - `POST /subtasks/:id/submit` assignee only (ASSIGNED|IN_PROGRESS|CHANGES_REQUESTED → SUBMITTED) — notify coordinator + creator
 - `POST /subtasks/:id/accept` coordinator or creator (SUBMITTED → ACCEPTED)
@@ -126,8 +131,10 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 
 ### Announcements
 - `GET /announcements` → `{announcements: AnnouncementDTO[]}` (club-wide + user's dept; pinned first, then newest)
-- `POST /announcements` MANAGEMENT (club-wide via `departmentId: null`) or DEPT_LEAD/CO_LEAD (own dept id) `{title, body, pinned?}` → notifies audience
-- `AnnouncementDTO = {id, title, body, author: {id,name}, department: {id,name,slug} | null, pinned, pinned, createdAt}`
+- `POST /announcements` LEAD/CO_LEAD, own dept id only `{title, body, pinned?}` → notifies audience.
+  Club-wide creation (`departmentId: null`) is **removed** — returns 403; existing club-wide items
+  (the seed keeps one legacy pinned welcome item) remain readable, display-only.
+- `AnnouncementDTO = {id, title, body, author: {id,name}, department: {id,name,slug} | null, pinned, createdAt}`
 
 ### Notifications
 - `GET /notifications` → `{notifications: NotificationDTO[]}` newest first
@@ -136,13 +143,13 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 
 ### Projects (light grouping)
 - `GET /projects` → `{projects: ProjectDTO[]}` (ProjectDTO = {id, name, description, department, deadline?, milestones: {id,title,dueDate}[], taskCount, creatorName, createdAt})
-- `POST /projects` leadership (own dept / any for management) `{name, description?, departmentId, deadline?}`
+- `POST /projects` leadership (leads/co-leads, own dept only) `{name, description?, departmentId, deadline?}`
 - `POST /projects/:id/milestones` leadership (same scope) `{title, dueDate?}`
 
 ### Dashboard
 - `GET /dashboard` → role-adaptive:
-  - leadership: `{kind: 'management'|'department', scope: 'club'|{department}, stats: {total, completed, inProgress, underReview, changesRequested, overdue, pendingApproval, rejectedAssignments}, departmentProgress: [{department, total, completed, overdue}], upcomingDeadlines: TaskCardDTO[], pendingApprovals: TaskCardDTO[], recentActivity: ActivityDTO[], rejections: TaskCardDTO[]}` (management = whole club; DEPT_LEAD/CO_LEAD = own dept only)
-  - member: `{kind:'member', assignedTasks: TaskCardDTO[], inHand: SubtaskDTO+{taskTitle, taskId}[], completedTasks: TaskCardDTO[], upcomingDeadlines: TaskCardDTO[]}`
+  - leads/co-leads: `{kind: 'department', scope: {department}, stats: {total, completed, inProgress, underReview, changesRequested, overdue, pendingApproval, rejectedAssignments}, departmentProgress: [{department, total, completed, overdue}], upcomingDeadlines: TaskCardDTO[], pendingApprovals: TaskCardDTO[], recentActivity: ActivityDTO[], rejections: TaskCardDTO[]}` — stats cover the lead's OWN department, while departmentProgress covers ALL departments (supervision of all club projects). There is no 'management' kind anymore.
+  - core member: `{kind:'member', assignedTasks: TaskCardDTO[], inHand: SubtaskDTO+{taskTitle, taskId}[], completedTasks: TaskCardDTO[], upcomingDeadlines: TaskCardDTO[]}`
 
 ## Socket.IO (same origin as HTTP)
 
@@ -171,7 +178,8 @@ Server → client:
 | Discussion message (non-mention) | other participants | no |
 | Mention (@Full Name) | mentioned participant | no |
 | Deadline approaching (≤48h, hourly scan, dedupe per user+task) | creator, active assignees, coordinator | no |
-| Announcement published | audience (club: everyone / dept) | no |
+| Announcement published | audience (own department; club-wide creation removed) | no |
+| Task deleted | none — linked notifications are purged (no stale links) | no |
 
 Email provider: nodemailer with SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM/APP_URL env. If SMTP_HOST missing, log `EMAIL_SKIPPED` line. Only task assignment ever sends email.
 

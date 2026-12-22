@@ -13,6 +13,7 @@ import { NOTIFICATION_TYPES, SOCKET_EVENTS } from '../lib/constants';
 import { pushToTask } from './realtime.service';
 import { notifyMany } from './notifications.service';
 import { taskCardDTO, assignmentDTO, userDTO, tagRef } from '../lib/serialize';
+import { isLeadTeam } from '../lib/auth-middleware';
 import type { AuthUser } from '../lib/auth-middleware';
 import type { Task, User, TaskAssignment, Subtask, Tag, Department } from '../generated/client';
 
@@ -185,6 +186,18 @@ export function requireTaskCreator(task: Pick<TaskDetail, 'createdById'>, userId
   if (task.createdById !== userId) {
     throw httpError(403, 'Only the original task creator can perform this action');
   }
+}
+
+/** Gate for DELETE /tasks/:id and PUT /tasks/:id/coordinator: the original assigner,
+ *  OR a LEAD/CO_LEAD of the task's department (they may delete tasks in their
+ *  department and appoint or abolish the coordinator they designated). */
+export function requireTaskCreatorOrDeptLead(
+  task: Pick<TaskDetail, 'createdById' | 'departmentId'>,
+  user: AuthUser,
+): void {
+  if (task.createdById === user.id) return;
+  if (isLeadTeam(user) && user.departmentId === task.departmentId) return;
+  throw httpError(403, 'Only the original assigner or a lead of that department can do this');
 }
 
 export function requireSubtaskManager(

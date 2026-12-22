@@ -1,6 +1,6 @@
 // Mirrors the server DTOs (see docs/CONTRACT.md).
 
-export type Role = 'MANAGEMENT' | 'DEPT_LEAD' | 'DEPT_CO_LEAD' | 'MEMBER';
+export type Role = 'LEAD' | 'CO_LEAD' | 'CORE_MEMBER';
 export type TaskStatus = 'ASSIGNED' | 'IN_PROGRESS' | 'UNDER_REVIEW' | 'CHANGES_REQUESTED' | 'COMPLETED';
 export type AssignmentStatus = 'ACTIVE' | 'SUBMITTED' | 'REJECTED';
 export type SubtaskStatus = 'ASSIGNED' | 'IN_PROGRESS' | 'SUBMITTED' | 'ACCEPTED' | 'CHANGES_REQUESTED';
@@ -75,8 +75,8 @@ export interface ActivityDTO {
 }
 
 export interface LeadershipDashboardDTO {
-  kind: 'management' | 'department';
-  scope: 'club' | { department: DepartmentRef };
+  kind: 'department';
+  scope: { department: DepartmentRef };
   stats: {
     total: number; completed: number; inProgress: number; underReview: number;
     changesRequested: number; overdue: number; pendingApproval: number; rejectedAssignments: number;
@@ -99,10 +99,9 @@ export interface MemberDashboardDTO {
 export type DashboardDTO = LeadershipDashboardDTO | MemberDashboardDTO;
 
 export const ROLE_LABEL: Record<Role, string> = {
-  MANAGEMENT: 'Club Management',
-  DEPT_LEAD: 'Department Lead',
-  DEPT_CO_LEAD: 'Department Co-Lead',
-  MEMBER: 'Member',
+  LEAD: 'Lead',
+  CO_LEAD: 'Co-Lead',
+  CORE_MEMBER: 'Core Member',
 };
 
 export const STATUS_LABEL: Record<TaskStatus, string> = {
@@ -122,5 +121,5 @@ export const SUBTASK_STATUS_LABEL: Record<SubtaskStatus, string> = {
 };
 
 export function isLeadershipRole(role: Role): boolean {
-  return role === 'MANAGEMENT' || role === 'DEPT_LEAD' || role === 'DEPT_CO_LEAD';
+  return role === 'LEAD' || role === 'CO_LEAD';
 }

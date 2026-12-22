@@ -78,14 +78,21 @@ describe('task discussions', () => {
     expect(await prisma.message.count({ where: { taskId } })).toBe(3);
   });
 
-  it('lets management read and post (authorized leadership)', async () => {
-    const mgmt = await loginAgent('mgmt@test.dev');
-    const read = await mgmt.get(`/api/tasks/${taskId}/messages`);
+  it('lets the co-lead of the task department read and post; a lead from ANOTHER department cannot', async () => {
+    const colead = await loginAgent('colead@test.dev');
+    const read = await colead.get(`/api/tasks/${taskId}/messages`);
     expect(read.status).toBe(200);
     expect(read.body.messages).toHaveLength(3);
-    const post = await mgmt.post(`/api/tasks/${taskId}/messages`).send({ body: 'looks good' });
+    const post = await colead.post(`/api/tasks/${taskId}/messages`).send({ body: 'looks good' });
     expect(post.status).toBe(200);
     expect((post.body.message as any).body).toBe('looks good');
+
+    // a LEAD from a different department is NOT a participant
+    const designLead = await loginAgent('designlead@test.dev');
+    const foreignRead = await designLead.get(`/api/tasks/${taskId}/messages`);
+    expect(foreignRead.status).toBe(403);
+    const foreignPost = await designLead.post(`/api/tasks/${taskId}/messages`).send({ body: 'intruding?' });
+    expect(foreignPost.status).toBe(403);
   });
 
   it('lists all messages oldest-first with authors', async () => {
@@ -135,8 +142,9 @@ describe('task discussions', () => {
 
   it('notifies only the mentioned participant when a message contains @FullName', async () => {
     const lead = await loginAgent('lead@test.dev');
+    // every participant of this technical-department task
     const watchers = [
-      id('lead@test.dev'), id('member1@test.dev'), id('member2@test.dev'), id('mgmt@test.dev'), id('colead@test.dev'),
+      id('lead@test.dev'), id('member1@test.dev'), id('member2@test.dev'), id('colead@test.dev'),
     ];
     const discussionBefore: Record<string, number> = {};
     for (const w of watchers) discussionBefore[w] = await countNotifs(w, 'DISCUSSION_MESSAGE');

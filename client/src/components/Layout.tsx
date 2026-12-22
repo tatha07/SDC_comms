@@ -3,6 +3,7 @@ import { useAuth } from '../auth';
 import { Avatar } from './Avatar';
 import NotificationBell from './NotificationBell';
 import { Icons } from './icons';
+import ThemeToggle from './ThemeToggle';
 import { isLeadershipRole } from '../types';
 import { ROLE_LABEL } from '../types';
 
@@ -18,7 +19,7 @@ export default function Layout() {
           <div className="brand-mark">S</div>
           <div>
             <div className="brand-name">SDC Workspace</div>
-            <div className="brand-sub">Software Development Club</div>
+            <div className="brand-sub">SOFTWARE DEVELOPMENT CLUB — V1</div>
           </div>
         </div>
 
@@ -53,6 +54,10 @@ export default function Layout() {
 
         <div className="sidebar-footer">
           <NotificationBell />
+          <div className="theme-row">
+            <span className="theme-row-label">Theme</span>
+            <ThemeToggle />
+          </div>
           <div className="user-chip">
             <Avatar name={user.name} />
             <div className="meta">
@@ -61,6 +66,7 @@ export default function Layout() {
             </div>
             <button className="modal-close" title="Log out" onClick={() => logout()}><Icons.logout /></button>
           </div>
+          <div className="version-chip">V1.0</div>
         </div>
       </aside>
 
