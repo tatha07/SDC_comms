@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import type { Transporter } from 'nodemailer';
 import { env } from '../env';
 import { prisma } from '../db';
 import { getTaskParticipants } from '../lib/participants';
@@ -10,7 +11,7 @@ import { getTaskParticipants } from '../lib/participants';
  * so local development works without a mail server.
  */
 
-let transporter: nodemailer.Transporter | null = null;
+let transporter: Transporter | null = null;
 let mocked = false;
 
 export function setEmailMock(): void {
@@ -22,7 +23,7 @@ export function emailLog(): { to: string; subject: string }[] {
 }
 const sentEmails: { to: string; subject: string }[] = [];
 
-function getTransporter(): nodemailer.Transporter | null {
+function getTransporter(): Transporter | null {
   if (mocked) return null; // tests inspect emailLog()
   if (!env.smtp.host) return null;
   if (!transporter) {

@@ -67,7 +67,7 @@ export const isoDateSchema = z
   .transform((value, ctx) => {
     const parsed = new Date(value);
     if (Number.isNaN(parsed.getTime())) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Invalid date value' });
+      ctx.addIssue({ code: 'custom', message: 'Invalid date value' });
       return z.NEVER;
     }
     return parsed;

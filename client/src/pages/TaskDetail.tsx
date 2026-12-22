@@ -7,6 +7,7 @@ import { getSocket } from '../socket';
 import { useToast } from '../components/Toast';
 import Button from '../components/Button';
 import Modal from '../components/Modal';
+import ConfirmModal from '../components/ConfirmModal';
 import Tabs from '../components/Tabs';
 import EmptyState from '../components/EmptyState';
 import { LoadingBlock } from '../components/Spinner';
@@ -54,32 +55,6 @@ function activityIcon(type: string) {
 }
 
 /* ---------- generic small modals ---------- */
-
-function ConfirmModal({ open, onClose, title, message, confirmLabel, danger, onSubmit }: {
-  open: boolean; onClose: () => void; title: string; message: React.ReactNode;
-  confirmLabel: string; danger?: boolean; onSubmit: () => Promise<boolean>;
-}) {
-  const [busy, setBusy] = useState(false);
-  useEffect(() => { if (open) setBusy(false); }, [open]);
-  const run = async () => {
-    if (busy) return;
-    setBusy(true);
-    const ok = await onSubmit();
-    setBusy(false);
-    if (ok) onClose();
-  };
-  return (
-    <Modal open={open} onClose={busy ? () => undefined : onClose} title={title}
-      footer={
-        <>
-          <Button onClick={onClose} disabled={busy}>Cancel</Button>
-          <Button variant={danger ? 'danger' : 'primary'} loading={busy} onClick={run}>{confirmLabel}</Button>
-        </>
-      }>
-      <div className="text-2" style={{ fontSize: 13.5 }}>{message}</div>
-    </Modal>
-  );
-}
 
 function NoteModal({ open, onClose, title, label, hint, placeholder, confirmLabel, onSubmit }: {
   open: boolean; onClose: () => void; title: string; label: string; hint?: string;

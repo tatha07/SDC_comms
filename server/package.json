@@ -21,7 +21,8 @@
     "test:prepare": "node scripts/make-sqlite-schema.mjs && prisma generate --schema prisma/schema.sqlite.prisma && SDC_USE_SQLITE=1 DATABASE_URL=\"file:./test.db\" prisma db push --schema prisma/schema.sqlite.prisma --force-reset",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "audit": "npm audit --omit=dev --audit-level=high"
   },
   "dependencies": {
     "@prisma/client": "^6.2.1",
@@ -29,9 +30,9 @@
     "cookie-session": "^2.1.0",
     "dotenv": "^16.4.5",
     "express": "^4.21.2",
-    "nodemailer": "^6.9.14",
+    "nodemailer": "^10.6.10",
     "socket.io": "^4.8.1",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

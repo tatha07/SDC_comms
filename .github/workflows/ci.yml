@@ -21,14 +21,29 @@ jobs:
       run:
         working-directory: server
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
-      - run: npm run generate:all
+      - name: Prisma schema validation (product schema)
+        # validation never connects — the URL just satisfies the datasource format check
+        run: DATABASE_URL="postgresql://validation:only@localhost:5432/sdc" npx prisma validate --schema prisma/schema.prisma
+      - name: Generate Prisma clients (postgres + sqlite)
+        run: npm run generate:all
+      - name: Prisma client generation validation
+        run: |
+          node -e "
+            const main = require('./src/generated/client');
+            const test = require('./src/generated/client-test');
+            if (typeof main.PrismaClient !== 'function' || typeof test.PrismaClient !== 'function') {
+              console.error('Generated Prisma clients are incomplete — regenerate with npm run generate:all');
+              process.exit(1);
+            }
+            console.log('Generated clients OK: postgres + sqlite both export PrismaClient');
+          "
       - run: npm run lint
       - run: npm run typecheck
       - run: npm test
@@ -41,8 +56,8 @@ jobs:
       run:
         working-directory: client
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -50,4 +65,71 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
+      - run: npm test
       - run: npm run build
+
+  security-audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Runtime dependency audit — server (fails on high/critical)
+        working-directory: server
+        run: npm audit --omit=dev --audit-level=high
+      - name: Runtime dependency audit — client (fails on high/critical)
+        working-directory: client
+        run: npm audit --omit=dev --audit-level=high
+      # Informational: full-tree report (includes dev tooling — vitest/vite/jsdom
+      # chains currently carry dev-only advisories; upgrades tracked as follow-up
+      # work). Never fails the gate; the runtime scope above is the hard bar.
+      - name: Full-tree advisory report (informational)
+        continue-on-error: true
+        run: |
+          npm --prefix server audit --audit-level=high || true
+          npm --prefix client audit --audit-level=high || true
+
+  codeql:
+    name: CodeQL Security Analysis
+    runs-on: ubuntu-latest
+    permissions:
+      # least privilege: only what SARIF upload needs beyond the workflow default
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: javascript-typescript
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:javascript-typescript"
+
+  dependency-review:
+    name: Dependency Review
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Review new dependencies introduced by this PR
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+
+  secret-scan:
+    name: Secret Scanning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0 # full history: leaked secrets hide in old commits, not the tip
+      - name: gitleaks
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # personal account repo: no GITLEAKS_LICENSE required.
+          # Disable PR comments + SARIF upload so the job needs no extra token scopes.
+          GITHUB_ENABLE_COMMENTS: false
+          GITHUB_ENABLE_UPLOAD_ARTIFACT: false
