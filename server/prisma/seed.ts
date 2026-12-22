@@ -4,14 +4,18 @@
  * Demo password for every account: password123
  */
 // Pick the Prisma client the same way src/db.ts does, so the seed works for both the
-// PostgreSQL product database and the SQLite demo/test database.
-/* eslint-disable @typescript-eslint/no-var-requires */
+// PostgreSQL product database and the SQLite demo/test database. The `as unknown as`
+// cast bridges the two generated TS declarations, whose types are nominally
+// incompatible (provider-specific $transaction isolation levels) even though the
+// runtime API is identical.
 import { hashPassword } from '../src/lib/password';
-const clientMod: { PrismaClient: new () => any } =
+import { PrismaClient } from '../src/generated/client';
+import { PrismaClient as SqlitePrismaClient } from '../src/generated/client-test';
+
+const prisma: PrismaClient =
   process.env.SDC_USE_SQLITE === '1'
-    ? require('../src/generated/client-test')
-    : require('../src/generated/client');
-const prisma = new clientMod.PrismaClient();
+    ? (new SqlitePrismaClient() as unknown as PrismaClient)
+    : new PrismaClient();
 
 const DEMO_PASSWORD = 'password123';
 
@@ -84,7 +88,7 @@ async function main(): Promise<void> {
     tags[name] = t.id;
   }
 
-  const log = async (taskId: string, type: string, actorId: string | null, detail: string) =>
+  const log = (taskId: string, type: string, actorId: string | null, detail: string) =>
     prisma.taskActivity.create({ data: { taskId, type, actorId, detail } });
 
   // ---------- project + milestones ----------

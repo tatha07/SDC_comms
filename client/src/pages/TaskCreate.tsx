@@ -68,7 +68,9 @@ export default function TaskCreate() {
   const { data: usersData, loading: usersLoading } = useData<{ users: UserDTO[] }>(
     departmentId ? `/api/users?departmentId=${departmentId}` : null
   );
-  const users = usersData?.users ?? [];
+  // Memoize the fallback so `users` keeps a stable identity and the
+  // userById map below is not rebuilt on every render while usersData is null.
+  const users = useMemo(() => usersData?.users ?? [], [usersData]);
   const userById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const coordinatorName = coordinatorId ? userById.get(coordinatorId)?.name ?? null : null;
 

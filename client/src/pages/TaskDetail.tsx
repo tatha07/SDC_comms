@@ -189,7 +189,9 @@ function AssigneesModal({ open, onClose, task, run, canManageAssignees }: {
   const { data: usersData, loading: usersLoading } = useData<{ users: UserDTO[] }>(
     open ? `/api/users?departmentId=${task.department.id}` : null
   );
-  const users = usersData?.users ?? [];
+  // Memoize the fallback so `users` keeps a stable identity and the
+  // userById map below is not rebuilt on every render while usersData is null.
+  const users = useMemo(() => usersData?.users ?? [], [usersData]);
   const current = task.assignments.filter((a) => a.status !== 'REJECTED');
   const currentIds = current.map((a) => a.user.id);
   const [selected, setSelected] = useState<string[]>([]);

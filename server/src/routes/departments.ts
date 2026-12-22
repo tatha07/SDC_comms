@@ -26,7 +26,7 @@ router.get('/', aw(async (req, res) => {
     include: { _count: { select: { tasks: true, users: true } } },
     orderBy: { name: 'asc' },
   });
-  const rows = departments as DepartmentRow[];
+  const rows: DepartmentRow[] = departments;
   res.json({
     departments: rows.map((d) => ({
       id: d.id,

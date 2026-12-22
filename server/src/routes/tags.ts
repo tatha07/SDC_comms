@@ -23,8 +23,7 @@ const createSchema = z.object({
 router.get('/', aw(async (req, res) => {
   requireUser(req);
   const tags = await prisma.tag.findMany({ orderBy: { name: 'asc' } });
-  const rows = tags as Array<Parameters<typeof tagRef>[0]>;
-  res.json({ tags: rows.map(tagRef) });
+  res.json({ tags: tags.map(tagRef) });
 }));
 
 // POST / — create a tag (leadership only). A case-insensitive duplicate name
@@ -36,7 +35,7 @@ router.post('/', aw(async (req, res) => {
   const name = input.name.trim();
   if (name.length === 0) throw httpError(400, 'Tag name is required');
 
-  const existing = (await prisma.tag.findMany()) as Array<Parameters<typeof tagRef>[0]>;
+  const existing = await prisma.tag.findMany();
   const duplicate = existing.find((t) => t.name.toLowerCase() === name.toLowerCase());
   if (duplicate) {
     res.json({ tag: tagRef(duplicate) });
@@ -46,7 +45,7 @@ router.post('/', aw(async (req, res) => {
   const tag = await prisma.tag.create({
     data: { name, color: input.color ?? null, createdBy: user.id },
   });
-  res.json({ tag: tagRef(tag as Parameters<typeof tagRef>[0]) });
+  res.json({ tag: tagRef(tag) });
 }));
 
 export default router;

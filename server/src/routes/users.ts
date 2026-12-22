@@ -23,8 +23,7 @@ router.get('/', aw(async (req, res) => {
     include: { department: { select: { id: true, name: true, slug: true } } },
     orderBy: { name: 'asc' },
   });
-  const rows = users as Array<Parameters<typeof userDTO>[0]>;
-  res.json({ users: rows.map(userDTO) });
+  res.json({ users: users.map(userDTO) });
 }));
 
 export default router;

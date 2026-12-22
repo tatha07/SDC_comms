@@ -49,7 +49,7 @@ function projectDTO(p: ProjectRow) {
 router.get('/', aw(async (req, res) => {
   requireUser(req);
   const projects = await prisma.project.findMany({ include: PROJECT_INCLUDE, orderBy: { createdAt: 'desc' } });
-  res.json({ projects: (projects as ProjectRow[]).map(projectDTO) });
+  res.json({ projects: projects.map(projectDTO) });
 }));
 
 const createProjectSchema = z.object({
@@ -79,7 +79,7 @@ router.post('/', aw(async (req, res) => {
     },
     include: PROJECT_INCLUDE,
   });
-  res.json({ project: projectDTO(project as ProjectRow) });
+  res.json({ project: projectDTO(project) });
 }));
 
 const milestoneSchema = z.object({

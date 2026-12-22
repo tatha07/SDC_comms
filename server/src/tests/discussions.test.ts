@@ -22,7 +22,7 @@ describe('task discussions', () => {
     return task.id;
   }
 
-  async function countNotifs(userId: string, type: string, forTaskId?: string): Promise<number> {
+  function countNotifs(userId: string, type: string, forTaskId?: string): Promise<number> {
     return prisma.notification.count({
       where: { userId, type, ...(forTaskId ? { taskId: forTaskId } : {}) },
     });
@@ -57,11 +57,11 @@ describe('task discussions', () => {
     const member1 = await loginAgent('member1@test.dev');
     const read = await member1.get(`/api/tasks/${taskId}/messages`);
     expect(read.status).toBe(200);
-    expect((read.body.messages as any[]).map((m) => m.body)).toEqual(['earliest', 'middle']);
+    expect((read.body.messages as Array<{ body: string }>).map((m) => m.body)).toEqual(['earliest', 'middle']);
 
     const post = await member1.post(`/api/tasks/${taskId}/messages`).send({ body: 'on it' });
     expect(post.status).toBe(200);
-    const message = post.body.message as any;
+    const message = post.body.message;
     expect(message).toMatchObject({ taskId, body: 'on it', parentId: null });
     expect(message.author).toMatchObject({ id: id('member1@test.dev'), name: 'Meera Member' });
     expect(typeof message.createdAt).toBe('string');
@@ -85,7 +85,7 @@ describe('task discussions', () => {
     expect(read.body.messages).toHaveLength(3);
     const post = await colead.post(`/api/tasks/${taskId}/messages`).send({ body: 'looks good' });
     expect(post.status).toBe(200);
-    expect((post.body.message as any).body).toBe('looks good');
+    expect(post.body.message.body).toBe('looks good');
 
     // a LEAD from a different department is NOT a participant
     const designLead = await loginAgent('designlead@test.dev');
@@ -133,11 +133,11 @@ describe('task discussions', () => {
     });
     const reply = await member1.post(`/api/tasks/${taskId}/messages`).send({ body: 'a reply', parentId: root.id });
     expect(reply.status).toBe(200);
-    expect((reply.body.message as any).parentId).toBe(root.id);
+    expect(reply.body.message.parentId).toBe(root.id);
 
     const list = await member1.get(`/api/tasks/${taskId}/messages`);
-    const replyRow = (list.body.messages as any[]).find((m) => m.body === 'a reply');
-    expect(replyRow.parentId).toBe(root.id);
+    const replyRow = (list.body.messages as Array<{ body: string; parentId: string | null }>).find((m) => m.body === 'a reply');
+    expect(replyRow?.parentId).toBe(root.id);
   });
 
   it('notifies only the mentioned participant when a message contains @FullName', async () => {
