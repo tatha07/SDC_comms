@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      base_url:
+        description: 'Base URL of a deployed instance (manual handoff target) — triggers the post-deployment health check'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -13,32 +18,98 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package:
-    name: Build and package artifacts
+  verify:
+    name: Verify release quality
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: |
             server/package-lock.json
             client/package-lock.json
-      - run: npm ci
+      - name: Server — install, validate schema, generate, lint, typecheck, test, build
         working-directory: server
-      - run: npm run generate:all
-        working-directory: server
-      - run: npm run build
-        working-directory: server
-      - run: npm ci
+        run: |
+          npm ci
+          DATABASE_URL="postgresql://validation:only@localhost:5432/sdc" npx prisma validate --schema prisma/schema.prisma
+          npm run generate:all
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+      - name: Client — install, lint, typecheck, component tests, build
         working-directory: client
-      - run: npm run build
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+
+  package:
+    name: Package release artifacts
+    needs: verify # a failed quality gate can never produce a release artifact
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            client/package-lock.json
+      - name: Server production build
+        working-directory: server
+        run: |
+          npm ci
+          npm run generate:all
+          npm run build
+      - name: Client production build
         working-directory: client
-      - uses: actions/upload-artifact@v4
+        run: |
+          npm ci
+          npm run build
+      - name: Artifact integrity + build metadata
+        run: node scripts/validate-artifacts.mjs write
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sdc-workspace-dist
           path: |
             server/dist
             client/dist
+            deploy/metadata.json
           retention-days: 14
+          if-no-files-found: error
+
+  deployment-readiness:
+    name: Deployment readiness check
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: sdc-workspace-dist
+          path: artifact
+      - name: Validate server/client artifacts against build metadata
+        run: node scripts/validate-artifacts.mjs check artifact
+      - name: Readiness summary
+        run: |
+          echo "### Deployment readiness: READY" >> $GITHUB_STEP_SUMMARY
+          echo "Quality gates: verify job passed (lint, typecheck, tests, builds, security audits upstream in CI)." >> $GITHUB_STEP_SUMMARY
+          echo "Artifact: sdc-workspace-dist validated byte-for-byte against deploy/metadata.json." >> $GITHUB_STEP_SUMMARY
+          echo "Deployment target: MANUAL HANDOFF — see docs/ci.md (no hosting credentials in this repository)." >> $GITHUB_STEP_SUMMARY
+
+  post-deploy-health-check:
+    name: Post-deployment health check
+    runs-on: ubuntu-latest
+    needs: deployment-readiness
+    if: github.event_name == 'workflow_dispatch' && inputs.base_url != ''
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Poll the deployed instance's /api/health endpoint
+        run: node scripts/health-check.mjs "${{ inputs.base_url }}"

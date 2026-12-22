@@ -16,3 +16,6 @@ coverage/
 *.tsbuildinfo
 .vite/
 .DS_Store
+
+# CD artifact metadata (generated per build by scripts/validate-artifacts.mjs)
+deploy/

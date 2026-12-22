@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth';
+import { api } from '../api';
 import { useData } from '../hooks';
 import { useToast } from '../components/Toast';
 import PageHeader from '../components/PageHeader';
 import Button from '../components/Button';
+import ConfirmModal from '../components/ConfirmModal';
 import { Select, Input } from '../components/Field';
 import EmptyState from '../components/EmptyState';
 import { LoadingBlock } from '../components/Spinner';
 import TaskCard from '../components/TaskCard';
 import { Icons } from '../components/icons';
 import { Department, STATUS_LABEL, Tag, TaskCardDTO, TaskStatus, isLeadershipRole } from '../types';
+import { isDeptLeadOf } from '../utils';
 import '../styles/pages-tasks.css';
 
 const STATUS_KEYS = Object.keys(STATUS_LABEL) as TaskStatus[];
@@ -63,6 +66,31 @@ export default function Tasks() {
   };
 
   const hasActiveFilters = !!(departmentId || status || tagId || q.trim() || mine || projectId);
+
+  /* --- contextual deletion for authorized department leads / co-leads ---
+   * Same authority the server enforces on DELETE /api/tasks/:id: the task's
+   * creator or a lead-team member of the task's department. Core members and
+   * cross-department leads never see the control (the server rejects them anyway). */
+  const [pendingDelete, setPendingDelete] = useState<TaskCardDTO | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const canDeleteTask = (t: TaskCardDTO) =>
+    !!user && (isDeptLeadOf(user, t.department.id) || t.createdById === user.id);
+
+  const confirmDelete = async (): Promise<boolean> => {
+    if (deleting || !pendingDelete) return false;
+    setDeleting(true);
+    try {
+      await api.del(`/api/tasks/${pendingDelete.id}`);
+      toast.push('Task deleted', 'success');
+      refresh(); // resync this listing; the dashboard re-fetches on visit/interval
+      return true;
+    } catch (e) {
+      toast.push((e as Error).message || 'Could not delete task', 'error');
+      return false;
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   return (
     <div className="page">
@@ -173,12 +201,36 @@ export default function Tasks() {
           ) : (
             <div className="list-stack">
               {tasks.map((t) => (
-                <TaskCard key={t.id} task={t} />
+                <TaskCard
+                  key={t.id}
+                  task={t}
+                  actions={canDeleteTask(t) ? (
+                    <Button
+                      variant="danger-soft"
+                      size="sm"
+                      title={user && t.createdById === user.id ? 'Delete this task' : 'Leads of the department can delete tasks'}
+                      aria-label={`Delete task: ${t.title}`}
+                      onClick={() => setPendingDelete(t)}
+                    >
+                      <Icons.trash /> Delete
+                    </Button>
+                  ) : undefined}
+                />
               ))}
             </div>
           )}
         </>
       )}
+
+      <ConfirmModal
+        open={!!pendingDelete}
+        onClose={() => setPendingDelete(null)}
+        title="Delete task"
+        message={<>Permanently delete <b>“{pendingDelete?.title}”</b> and its subtasks and discussion? This cannot be undone.</>}
+        confirmLabel="Delete task"
+        danger
+        onSubmit={confirmDelete}
+      />
     </div>
   );
 }

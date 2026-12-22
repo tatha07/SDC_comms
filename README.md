@@ -20,7 +20,8 @@ contextual: task discussions and announcements, never a general chat.
 | Auth | Email + password (bcrypt), signed cookie sessions, protected routes, backend authorization on every mutation |
 | Roles | LEAD, CO_LEAD, CORE_MEMBER — leads/co-leads are the department authority (identical powers, own department only; no club-wide management role); all enforced server-side (see permission matrix below) |
 | Departments | Fixed single-department membership; every user belongs to exactly one department |
-| Tasks | Create/assign (individual or group), optional coordinator, optional inline responsibilities, tags, optional deadline, optional project |
+| Tasks | Create/assign (individual or group), optional coordinator, optional inline responsibilities, tags, optional deadline, optional project; lead/co-lead delete from the listings and department page as well as the detail page (own department only) |
+| Leadership UX | New Task action on the tasks page, sidebar and own-department page for leads AND co-leads; delete controls only where the server would accept them |
 | Lifecycle | ASSIGNED → IN_PROGRESS → UNDER_REVIEW → COMPLETED / CHANGES_REQUESTED, with final approval **only** by the original assigner |
 | Subtasks | Coordinator (or creator) delegates, reassigns, accepts or requests changes; unassigned subtasks block review submission |
 | Rejection | Member rejects own assignment with mandatory reason; others continue; rejecter's subtasks become unassigned |
@@ -31,7 +32,7 @@ contextual: task discussions and announcements, never a general chat.
 | Projects | Lightweight grouping with milestones and per-task deadlines |
 | Theme | Dark/light mode toggle persisted per user (default follows system); solid purple-tinted palette, no gradients |
 | Boot screen | Pixel dot-matrix decoder loading animation ported from the club's Loading-animation-for-sdc repo; ~3.5s, shown once per full page load, click/Esc to skip |
-| Tests | 64 backend tests (see server/src/tests) covering auth, permissions incl. lead/co-lead powers, full task lifecycle, subtask review loop, rejection, discussions, deadline scan |
+| Tests | 73 backend tests + 25 client component tests (Vitest + React Testing Library) covering auth, the permission matrix incl. lead/co-lead parity, full task lifecycle, subtask review loop, rejection, discussions, deadline scan, and role-dependent UI (New Task / Delete visibility) |
 
 ## 2. Project structure
 
@@ -54,15 +55,18 @@ SDC_comms/
 │       │                             #  deadline scanner
 │       ├── lib/                      # auth middleware, participants, serializers, constants
 │       ├── sockets/                  # socket.io handlers (rooms + participant checks)
-│       └── tests/                    # vitest suites (64 tests)
+│       └── tests/                    # vitest suites (73 tests)
 └── client/                  # React 18 + Vite SPA
     └── src/
         ├── auth.tsx, api.ts, socket.ts, hooks.ts, types.ts
-        ├── components/     # design-system components (Button, Modal, TagPicker, UserPicker…)
+        ├── components/     # design-system components (Button, Modal, ConfirmModal, TagPicker, UserPicker…)
         ├── pages/          # Login, Dashboard, Tasks, TaskCreate, TaskDetail, Departments,
         │                   #  DepartmentDetail, Announcements, Notifications, Projects
+        ├── test/           # component-test harness (fetch stub + fixtures)
         └── styles/         # design tokens + component styles (hand-written CSS)
 ```
+
+Repo-level `scripts/` hold the CD support tooling: `validate-artifacts.mjs` (artifact structure + sha256 checksums + build metadata) and `health-check.mjs` (post-deployment `/api/health` polling) — see `docs/ci.md`.
 
 ## 3. Database schema overview
 
@@ -200,23 +204,33 @@ one-click demo logins for convenience in development.
 ## 10. Tests
 
 ```bash
-cd server && npm test
+cd server && npm test          # 73 API/workflow tests (self-contained SQLite)
+cd client && npm test          # 25 component tests (Vitest + React Testing Library)
 ```
 
-The full local gate (lint + typecheck + tests + build across both packages) is `npm run verify` — run it
-before pushing; the same checks gate every PR in CI (see `docs/ci.md` and `CONTRIBUTING.md`).
+The full local gate (lint + typecheck + both test suites + build across both packages) is `npm run verify` — run it
+before pushing; the same checks gate every PR in CI, alongside security checks (`npm run audit` locally; CodeQL,
+dependency review and history-wide secret scanning in CI — see `docs/ci.md` and `CONTRIBUTING.md`).
 
-64 vitest tests (see server/src/tests) run against the derived SQLite schema (no Postgres needed):
+Server suites (vitest, against the derived SQLite schema — no Postgres needed):
 
 - `tasks.workflow.test.ts` — full group-task lifecycle (create → coordinate → subtasks → accept →
   submit → approve → COMPLETED) and the auto-review path for subtask-less tasks
 - `permissions.test.ts` — role boundaries (core member can't create, lead can't cross departments,
   lead/co-lead can delete tasks and change coordinators in their own department, only creator
   approves, coordinator can't approve/edit parent, email-only-on-assignment, …)
+- `permissions.matrix.test.ts` — permission-matrix regressions: full created-state assertions for
+  lead/co-lead creation, cross-department PATCH/subtask/assignee blocks, unauthenticated mutations,
+  and live session role tracking (promotion/demotion takes effect without re-login)
 - `subtasks.review.test.ts` — subtask delegation/validation/accept/request-changes/resubmit loops
 - `discussions.test.ts` — participant-only access, replies, mentions, unread counts
 - `platform.test.ts` — roster/departments/tags/announcements visibility + notifications
 - `deadline.test.ts` — 48h deadline scan with dedupe
+
+Client suites pin the role-dependent UI: New Task visibility for LEAD/CO_LEAD (absent for CORE_MEMBER
+and while authentication resolves), department defaulting + locking on the create form, department-page
+New Task authority, and the contextual Delete action (own-department tasks only, confirmation, single
+request, success/failure toasts, list refresh).
 
 Realtime was additionally verified live (participant room join, outsider rejection, live message
 delivery) and the whole flow was exercised end-to-end in a browser walkthrough.
@@ -225,7 +239,7 @@ delivery) and the whole flow was exercised end-to-end in a browser walkthrough.
 
 - `server`: `npm run build` → clean `tsc` output + generated client into `dist/`
 - `client`: `npm run build` → Vite production bundle (~433 kB JS / 43 kB CSS; the boot screen adds the `motion` animation library)
-- `npx tsc --noEmit` clean on both packages; test suite green (64 tests)
+- `npx tsc --noEmit` clean on both packages; both test suites green (73 server + 25 client tests)
 
 ## 12. Known limitations / open decisions (product-owner input wanted)
 
