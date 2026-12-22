@@ -11,6 +11,10 @@ export default defineConfig({
     },
     hookTimeout: 30000,
     testTimeout: 30000,
-    sequential: true,
+    // All test files share one SQLite database, and every file's beforeAll
+    // resets + reseeds it. Running files in parallel means one worker's
+    // resetDb() deletes rows another worker just created (SQLite FK
+    // violations, flaky 500s), so files must run one at a time.
+    fileParallelism: false,
   },
 });

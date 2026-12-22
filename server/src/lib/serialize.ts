@@ -39,14 +39,12 @@ export function assignmentDTO(a: AssignmentWithUser) {
 
 type SubtaskWithRefs = Subtask & {
   assignee?: DbUser | null;
-  tags?: (Tag & { tag: DbTag })[] | Tag[];
+  tags?: Array<Tag | { tag: DbTag }>;
 };
 
 export function subtaskDTO(s: SubtaskWithRefs) {
-  const tags = ((s.tags ?? []) as unknown[]).map((raw) => {
-    const t = raw as { tag?: DbTag } & Partial<DbTag>;
-    return t.tag ?? (t as DbTag);
-  }).filter(Boolean) as DbTag[];
+  // Tag rows come either as join rows ({ tag: Tag }) or as plain Tag values.
+  const tags = (s.tags ?? []).map((tt) => ('tag' in tt ? tt.tag : tt)).filter(Boolean);
   return {
     id: s.id,
     title: s.title,

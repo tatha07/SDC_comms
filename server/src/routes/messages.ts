@@ -69,7 +69,7 @@ router.get('/tasks/:id/messages', aw(async (req, res) => {
     include: { author: true },
     orderBy: { createdAt: 'asc' },
   });
-  res.json({ messages: (messages as MessageRow[]).map(messageDTO) });
+  res.json({ messages: messages.map(messageDTO) });
 }));
 
 // POST /tasks/:id/messages — participants only. Mentions notify just the mentioned
@@ -89,19 +89,19 @@ router.post('/tasks/:id/messages', aw(async (req, res) => {
     data: { taskId, authorId: user.id, body: input.body, parentId: input.parentId ?? null },
     include: { author: true },
   });
-  const dto = messageDTO(message as MessageRow);
+  const dto = messageDTO(message);
 
-  const task = (await prisma.task.findUnique({
+  const task = await prisma.task.findUnique({
     where: { id: taskId },
     select: { title: true },
-  })) as { title: string } | null;
+  });
   const taskTitle = task?.title ?? 'a task';
 
   const participantIds = await getTaskParticipants(taskId);
-  const participants = (await prisma.user.findMany({
+  const participants = await prisma.user.findMany({
     where: { id: { in: participantIds } },
     select: { id: true, name: true },
-  })) as Array<{ id: string; name: string }>;
+  });
 
   const mentioned = participants.filter((p) => p.id !== user.id && mentionsName(input.body, p.name));
   if (mentioned.length > 0) {
@@ -134,14 +134,14 @@ router.get('/tasks/:id/unread', aw(async (req, res) => {
   const taskId = req.params.id;
   await requireParticipant(user, taskId);
 
-  const readState = (await prisma.taskReadState.findUnique({
+  const readState = await prisma.taskReadState.findUnique({
     where: { taskId_userId: { taskId, userId: user.id } },
-  })) as { lastReadAt: Date } | null;
+  });
   const lastReadAt = readState?.lastReadAt ?? new Date(0);
 
-  const unread = (await prisma.message.count({
+  const unread = await prisma.message.count({
     where: { taskId, createdAt: { gt: lastReadAt }, authorId: { not: user.id } },
-  })) as number;
+  });
   res.json({ unread });
 }));
 

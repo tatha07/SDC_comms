@@ -24,7 +24,6 @@ import {
   findAssignment,
   TASK_INCLUDE,
 } from '../services/tasks.service';
-import type { TaskDetail } from '../services/tasks.service';
 
 const router = Router();
 
@@ -69,7 +68,7 @@ router.get('/', aw(async (req, res) => {
   else if (assigneeId) where.assignments = { some: { userId: assigneeId } };
   if (projectId) where.projectId = projectId;
   const tasks = await prisma.task.findMany({ where, include: TASK_INCLUDE, orderBy: { updatedAt: 'desc' } });
-  res.json({ tasks: (tasks as TaskDetail[]).map((t) => taskCardDTO(t)) });
+  res.json({ tasks: tasks.map((t) => taskCardDTO(t)) });
 }));
 
 // POST / — create + assign (leadership, dept-scoped). Notifies and EMAILS each

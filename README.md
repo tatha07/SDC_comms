@@ -1,5 +1,7 @@
 # SDC Workspace
 
+[![CI](https://github.com/tatha07/SDC_comms/actions/workflows/ci.yml/badge.svg)](https://github.com/tatha07/SDC_comms/actions/workflows/ci.yml)
+
 Internal task-management and collaboration platform for the **Software Development Club (SDC)** — V1.
 
 Every member sees what is happening across the club. Department leads and co-leads run their own
@@ -200,6 +202,9 @@ one-click demo logins for convenience in development.
 ```bash
 cd server && npm test
 ```
+
+The full local gate (lint + typecheck + tests + build across both packages) is `npm run verify` — run it
+before pushing; the same checks gate every PR in CI (see `docs/ci.md` and `CONTRIBUTING.md`).
 
 64 vitest tests (see server/src/tests) run against the derived SQLite schema (no Postgres needed):
 

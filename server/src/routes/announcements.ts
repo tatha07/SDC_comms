@@ -58,7 +58,7 @@ router.get('/', aw(async (req, res) => {
     orderBy: [{ pinned: 'desc' }, { createdAt: 'desc' }],
     take: 100,
   });
-  res.json({ announcements: (announcements as AnnouncementRow[]).map(announcementDTO) });
+  res.json({ announcements: announcements.map(announcementDTO) });
 }));
 
 // POST / — only LEAD/CO_LEAD may publish, and only for their own department
@@ -95,12 +95,12 @@ router.post('/', aw(async (req, res) => {
       department: { select: { id: true, name: true, slug: true } },
     },
   });
-  const row = announcement as AnnouncementRow;
+  const row: AnnouncementRow = announcement;
 
-  const audience = (await prisma.user.findMany({
+  const audience = await prisma.user.findMany({
     where: input.departmentId ? { departmentId: input.departmentId } : undefined,
     select: { id: true },
-  })) as Array<{ id: string }>;
+  });
 
   await notifyMany({
     userIds: audience.map((u) => u.id),

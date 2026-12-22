@@ -4,8 +4,6 @@ import { prisma } from '../db';
 import { ROLES } from '../lib/constants';
 import { taskCardDTO } from '../lib/serialize';
 import { requireUser, TASK_INCLUDE, serializeSubtask } from '../services/tasks.service';
-import type { TaskDetail } from '../services/tasks.service';
-import type { Subtask, User, Tag } from '../generated/client';
 import type { AuthUser } from '../lib/auth-middleware';
 
 const router = Router();
@@ -29,11 +27,11 @@ router.get('/', aw(async (req, res) => {
 // ---------------------------------------------------------------------------
 
 async function leadershipDashboard(user: AuthUser) {
-  const tasks = (await prisma.task.findMany({
+  const tasks = await prisma.task.findMany({
     where: { departmentId: user.departmentId },
     include: TASK_INCLUDE,
     orderBy: { updatedAt: 'desc' },
-  })) as TaskDetail[];
+  });
   const now = new Date();
   const isOverdue = (t: { deadline: Date | null; status: string }) =>
     !!t.deadline && t.deadline.getTime() < now.getTime() && t.status !== 'COMPLETED';
@@ -59,13 +57,13 @@ async function leadershipDashboard(user: AuthUser) {
   type DeptRef = { id: string; name: string; slug: string };
   type DeptProgress = { department: DeptRef; total: number; completed: number; overdue: number };
   const progressIndex = new Map<string, DeptProgress>(
-    (scopeDepartments as DeptRef[]).map(
+    scopeDepartments.map(
       (d) => [d.id, { department: d, total: 0, completed: 0, overdue: 0 }] as [string, DeptProgress],
     ),
   );
-  const clubTasks = (await prisma.task.findMany({
+  const clubTasks = await prisma.task.findMany({
     select: { departmentId: true, status: true, deadline: true },
-  })) as Array<{ departmentId: string; status: string; deadline: Date | null }>;
+  });
   for (const t of clubTasks) {
     const row = progressIndex.get(t.departmentId);
     if (!row) continue;
@@ -125,20 +123,20 @@ async function leadershipDashboard(user: AuthUser) {
 async function coreMemberDashboard(user: AuthUser) {
   const assignedWhere = { assignments: { some: { userId: user.id, status: { not: 'REJECTED' } } } };
 
-  const assignedTasks = (await prisma.task.findMany({
+  const assignedTasks = await prisma.task.findMany({
     where: { ...assignedWhere, status: { not: 'COMPLETED' } },
     include: TASK_INCLUDE,
     orderBy: { updatedAt: 'desc' },
-  })) as TaskDetail[];
+  });
 
-  const completedTasks = (await prisma.task.findMany({
+  const completedTasks = await prisma.task.findMany({
     where: { ...assignedWhere, status: 'COMPLETED' },
     include: TASK_INCLUDE,
     orderBy: { updatedAt: 'desc' },
     take: 20,
-  })) as TaskDetail[];
+  });
 
-  const inHandRows = (await prisma.subtask.findMany({
+  const inHandRows = await prisma.subtask.findMany({
     where: { assigneeId: user.id, status: { not: 'ACCEPTED' } },
     include: {
       assignee: { include: { department: { select: { id: true, name: true, slug: true } } } },
@@ -146,7 +144,7 @@ async function coreMemberDashboard(user: AuthUser) {
       task: { select: { id: true, title: true } },
     },
     orderBy: { updatedAt: 'desc' },
-  })) as Array<Subtask & { assignee: User | null; tags: Array<{ tag: Tag }>; task: { id: string; title: string } }>;
+  });
   const inHand = inHandRows.map((s) => ({
     ...serializeSubtask(s),
     taskTitle: s.task.title,
@@ -154,7 +152,7 @@ async function coreMemberDashboard(user: AuthUser) {
   }));
 
   const now = new Date();
-  const upcomingDeadlines = (await prisma.task.findMany({
+  const upcomingDeadlines = await prisma.task.findMany({
     where: {
       ...assignedWhere,
       status: { not: 'COMPLETED' },
@@ -162,7 +160,7 @@ async function coreMemberDashboard(user: AuthUser) {
     },
     include: TASK_INCLUDE,
     orderBy: { deadline: 'asc' },
-  })) as TaskDetail[];
+  });
 
   return {
     kind: 'member',

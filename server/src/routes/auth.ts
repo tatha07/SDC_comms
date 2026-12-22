@@ -34,13 +34,13 @@ router.post('/login', aw(async (req, res) => {
   res.json({ user: userDTO(user) });
 }));
 
-router.post('/logout', aw(async (req, res) => {
+router.post('/logout', aw((req, res) => {
   // cookie-session clears the session cookie when set to null
   (req as { session?: unknown }).session = null;
   res.status(204).end();
 }));
 
-router.get('/me', aw(async (req, res) => {
+router.get('/me', aw((req, res) => {
   if (!req.user) throw httpError(401, 'Authentication required');
   res.json({ user: req.user });
 }));

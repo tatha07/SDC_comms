@@ -4,7 +4,7 @@ import { useAuth } from '../auth';
 import Button from '../components/Button';
 import { Input, Field } from '../components/Field';
 import { Icons } from '../components/icons';
-import { getSocket, closeSocket } from '../socket';
+import { closeSocket } from '../socket';
 import ThemeToggle from '../components/ThemeToggle';
 
 const DEMO_ACCOUNTS = [

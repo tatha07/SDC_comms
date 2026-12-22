@@ -15,9 +15,14 @@ import { notifyMany } from './notifications.service';
 import { taskCardDTO, assignmentDTO, userDTO, tagRef } from '../lib/serialize';
 import { isLeadTeam } from '../lib/auth-middleware';
 import type { AuthUser } from '../lib/auth-middleware';
-import type { Task, User, TaskAssignment, Subtask, Tag, Department } from '../generated/client';
+import type { Task, User, TaskAssignment, Subtask, Tag } from '../generated/client';
 
 const DEPT_SELECT = { id: true, name: true, slug: true } as const;
+
+/** Department reference as selected by DEPT_SELECT (id/name/slug only). */
+export type DeptRef = { id: string; name: string; slug: string };
+/** User with the department reference our `include`/`select` queries produce. */
+export type UserRef = User & { department: DeptRef };
 
 /** The task include used by every read/serialization site (list, detail, dashboard). */
 export const TASK_INCLUDE = {
@@ -35,13 +40,15 @@ export const TASK_INCLUDE = {
   project: { select: { id: true, name: true } },
 } as const;
 
+/** Shape produced by `include: TASK_INCLUDE` — mirrors the query exactly (no casts
+ *  needed: the types below match what Prisma returns for that include). */
 export type TaskDetail = Task & {
-  department: { id: string; name: string; slug: string };
+  department: DeptRef;
   creator: User;
   coordinator: User | null;
   tags: Array<{ tag: Tag }>;
-  assignments: Array<TaskAssignment & { user: User & { department: Department } }>;
-  subtasks: Array<Subtask & { assignee: (User & { department: Department }) | null; tags: Array<{ tag: Tag }> }>;
+  assignments: Array<TaskAssignment & { user: UserRef }>;
+  subtasks: Array<Subtask & { assignee: UserRef | null; tags: Array<{ tag: Tag }> }>;
   project: { id: string; name: string } | null;
 };
 
@@ -69,13 +76,13 @@ export const isoDateSchema = z
 export async function getTaskOr404(id: string): Promise<TaskDetail> {
   const task = await prisma.task.findUnique({ where: { id }, include: TASK_INCLUDE });
   if (!task) throw httpError(404, 'Task not found');
-  return task as TaskDetail;
+  return task;
 }
 
 /** SubtaskDTO (docs/CONTRACT.md) — mirrors lib/serialize.subtaskDTO but accepts the
  *  join-row tag include our queries produce ({ tag: Tag }[] instead of Tag[]). */
 export function serializeSubtask(
-  s: Subtask & { assignee?: (User & { department?: Department | null }) | null; tags?: Array<{ tag: Tag }> },
+  s: Subtask & { assignee?: UserRef | null; tags?: Array<{ tag: Tag }> },
 ) {
   return {
     id: s.id,
@@ -222,7 +229,7 @@ export const SUBTASK_INCLUDE = {
 } as const;
 
 export type SubtaskDetail = Subtask & {
-  assignee: (User & { department: Department }) | null;
+  assignee: UserRef | null;
   tags: Array<{ tag: Tag }>;
   task: { id: string; title: string; createdById: string; coordinatorId: string | null };
 };
@@ -230,5 +237,5 @@ export type SubtaskDetail = Subtask & {
 export async function getSubtaskOr404(id: string): Promise<SubtaskDetail> {
   const subtask = await prisma.subtask.findUnique({ where: { id }, include: SUBTASK_INCLUDE });
   if (!subtask) throw httpError(404, 'Subtask not found');
-  return subtask as SubtaskDetail;
+  return subtask;
 }

@@ -116,7 +116,7 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
       departmentId: technicalId,
     });
     expect(post.status).toBe(200);
-    const announcement = post.body.announcement as any;
+    const announcement = post.body.announcement;
     expect(announcement).toMatchObject({ title: 'Tech sprint kickoff', pinned: false, body: 'Standup every Monday morning.' });
     expect(announcement.author).toMatchObject({ id: ids['lead@test.dev'], name: 'Lata Lead' });
     expect(announcement.department).toMatchObject({ id: technicalId, slug: 'technical' });
@@ -140,8 +140,8 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
       pinned: true,
     });
     expect(post.status).toBe(200);
-    expect((post.body.announcement as any).department).toMatchObject({ id: designId, slug: 'design' });
-    expect((post.body.announcement as any).pinned).toBe(true);
+    expect(post.body.announcement.department).toMatchObject({ id: designId, slug: 'design' });
+    expect(post.body.announcement.pinned).toBe(true);
 
     // a newer, non-pinned post must NOT overtake the pinned one
     const second = await designCoLead.post('/api/announcements').send({ title: 'Studio time', body: 'Rooms reassigned.', departmentId: designId });

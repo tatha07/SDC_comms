@@ -12,6 +12,9 @@
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
     "test": "npm --prefix server run test",
+    "lint": "npm --prefix server run lint && npm --prefix client run lint",
+    "typecheck": "npm --prefix server run typecheck && npm --prefix client run typecheck",
+    "verify": "npm run lint && npm run typecheck && npm test && npm run build",
     "start": "npm --prefix server run start"
   }
 }

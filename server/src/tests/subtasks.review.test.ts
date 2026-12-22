@@ -18,7 +18,6 @@ describe('subtask creation + review rules', () => {
   let member3Id = '';
   let groupTaskId = '';
   let designSubtaskId = '';
-  let unassignedSubtaskId = '';
 
   beforeAll(async () => {
     await resetDb();
@@ -80,7 +79,6 @@ describe('subtask creation + review rules', () => {
     res = await lead.post(`/api/tasks/${groupTaskId}/subtasks`).send({ title: 'Empty sub' });
     expect(res.status).toBe(200);
     expect(res.body.subtask.assignee).toBeNull();
-    unassignedSubtaskId = res.body.subtask.id;
 
     // assignee notified in-app (the task-level assignment notification also exists,
     // so we filter by the subtask notification's title); subtasks never send email

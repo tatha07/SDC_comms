@@ -32,7 +32,11 @@ export function useData<T>(path: string | null, deps: unknown[] = []) {
 /** Interval-based refresh helper (e.g. notification badge polling). */
 export function useInterval(cb: () => void, ms: number) {
   const ref = useRef(cb);
-  ref.current = cb;
+  // Keep the ref up to date from an effect (not during render) so the
+  // render stays pure; effects re-run when the callback identity changes.
+  useEffect(() => {
+    ref.current = cb;
+  }, [cb]);
   useEffect(() => {
     const id = setInterval(() => ref.current(), ms);
     return () => clearInterval(id);

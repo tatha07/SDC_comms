@@ -12,8 +12,16 @@ export function httpError(status: number, message: string): HttpError {
   return new HttpError(status, message);
 }
 
+/**
+ * Route handler that may be async (returning a Promise) or fully synchronous.
+ * Returning a Promise here is the point of `aw` — rejections are captured below and
+ * forwarded to the error middleware, so this is deliberately not a void-only
+ * `RequestHandler` (which would trip no-misused-promises for every async route).
+ */
+export type AsyncRouteHandler = (req: Request, res: Response, next: NextFunction) => unknown;
+
 // Wrap async handlers so rejections reach the error middleware.
-export function aw(fn: RequestHandler): RequestHandler {
+export function aw(fn: AsyncRouteHandler): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     Promise.resolve(fn(req, res, next)).catch(next);
   };

@@ -20,7 +20,6 @@ describe('task permissions', () => {
   let member1Id = '';
   let member2Id = '';
   let member3Id = '';
-  let designLeadId = '';
   let designMemberId = '';
   let lockboxId = '';
 
@@ -32,7 +31,6 @@ describe('task permissions', () => {
     member1Id = ids['member1@test.dev'];
     member2Id = ids['member2@test.dev'];
     member3Id = ids['member3@test.dev'];
-    designLeadId = ids['designlead@test.dev'];
     designMemberId = ids['designmember@test.dev'];
     lead = await loginAgent('lead@test.dev');
     colead = await loginAgent('colead@test.dev');
