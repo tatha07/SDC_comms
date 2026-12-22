@@ -3,6 +3,7 @@ import cookieSession from 'cookie-session';
 import path from 'node:path';
 import { env } from './env';
 import { errorMiddleware } from './lib/errors';
+import { normalizeRole } from './lib/constants';
 import { prisma } from './db';
 import type { AuthUser } from './lib/auth-middleware';
 
@@ -50,7 +51,7 @@ export function createApp(): express.Express {
                 id: u.id,
                 name: u.name,
                 email: u.email,
-                role: u.role,
+                role: normalizeRole(u.role),
                 departmentId: u.departmentId,
                 department: u.department,
               }

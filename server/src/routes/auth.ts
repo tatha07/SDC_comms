@@ -4,6 +4,7 @@ import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
 import { verifyPassword } from '../lib/password';
 import { userDTO } from '../lib/serialize';
+import { normalizeRole } from '../lib/constants';
 import type { AuthUser } from '../lib/auth-middleware';
 
 const router = Router();
@@ -26,7 +27,7 @@ router.post('/login', aw(async (req, res) => {
     id: user.id,
     name: user.name,
     email: user.email,
-    role: user.role,
+    role: normalizeRole(user.role),
     departmentId: user.departmentId,
     department: user.department,
   };

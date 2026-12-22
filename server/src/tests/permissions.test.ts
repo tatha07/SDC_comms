@@ -56,6 +56,26 @@ describe('task permissions', () => {
     expect(res.status).toBe(403);
   });
 
+  it('legacy department-lead role retains task-creation access', async () => {
+    await prisma.user.update({ where: { id: leadId }, data: { role: 'DEPT_LEAD' } });
+    let taskId: string | undefined;
+    try {
+      const me = await lead.get('/api/auth/me');
+      expect(me.body.user.role).toBe('LEAD');
+
+      const res = await lead.post('/api/tasks').send({
+        title: 'Legacy role task',
+        departmentId: techDeptId,
+        assigneeIds: [member2Id],
+      });
+      expect(res.status).toBe(200);
+      taskId = res.body.task.id;
+    } finally {
+      if (taskId) await lead.delete(`/api/tasks/${taskId}`);
+      await prisma.user.update({ where: { id: leadId }, data: { role: 'LEAD' } });
+    }
+  });
+
   it('lead cannot create a task in another department (403)', async () => {
     const res = await lead.post('/api/tasks').send({
       title: 'Wrong dept',

@@ -10,6 +10,19 @@ export type Role = (typeof ROLES)[keyof typeof ROLES];
 
 export const LEADERSHIP_ROLES: string[] = [ROLES.LEAD, ROLES.CO_LEAD];
 
+export function normalizeRole(role: string): string {
+  switch (role) {
+    case 'DEPT_LEAD':
+      return ROLES.LEAD;
+    case 'DEPT_CO_LEAD':
+      return ROLES.CO_LEAD;
+    case 'MEMBER':
+      return ROLES.CORE_MEMBER;
+    default:
+      return role;
+  }
+}
+
 export const TASK_STATUSES = ['ASSIGNED', 'IN_PROGRESS', 'UNDER_REVIEW', 'CHANGES_REQUESTED', 'COMPLETED'] as const;
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
