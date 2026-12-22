@@ -1,5 +1,5 @@
 import { Request } from 'express';
-import { LEADERSHIP_ROLES, ROLES } from './constants';
+import { LEADERSHIP_ROLES, normalizeRole, ROLES } from './constants';
 
 // Express augmentation for the session user.
 declare global {
@@ -22,12 +22,14 @@ export interface AuthUser {
 
 /** LEAD or CO_LEAD — the leadership profiles that run a department. */
 export function isLeadership(user: AuthUser | undefined | null): boolean {
-  return !!user && LEADERSHIP_ROLES.includes(user.role);
+  return !!user && LEADERSHIP_ROLES.includes(normalizeRole(user.role));
 }
 
 /** LEAD or CO_LEAD — identical powers, so they are checked together. */
 export function isLeadTeam(user: AuthUser | undefined | null): boolean {
-  return !!user && (user.role === ROLES.LEAD || user.role === ROLES.CO_LEAD);
+  if (!user) return false;
+  const role = normalizeRole(user.role);
+  return role === ROLES.LEAD || role === ROLES.CO_LEAD;
 }
 
 export function requireAuth(req: Request): AuthUser {

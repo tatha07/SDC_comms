@@ -1,4 +1,5 @@
 import { User, Task, TaskAssignment, Subtask, Tag } from '../generated/client';
+import { normalizeRole } from './constants';
 
 // DTO serializers shared across services (see docs/CONTRACT.md for shapes).
 
@@ -10,7 +11,7 @@ export function userDTO(u: DbUser & { department?: { id: string; name: string; s
     id: u.id,
     name: u.name,
     email: u.email,
-    role: u.role,
+    role: normalizeRole(u.role),
     department: u.department
       ? { id: u.department.id, name: u.department.name, slug: u.department.slug }
       : null,
