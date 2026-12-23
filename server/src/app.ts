@@ -73,6 +73,30 @@ export function createOriginCheckMiddleware(
   };
 }
 
+/**
+ * CSRF double-submit verification (Q.1 follow-up, layered under the origin check
+ * and SameSite=Lax cookies): the session carries a random csrfToken issued at
+ * login; a mutation that PRESENTS an x-csrf-token header must match it (403 on
+ * mismatch). Requests without the header — non-browser tools, legacy clients —
+ * keep today's behavior and remain guarded by the origin allowlist, so no
+ * existing API consumer breaks. Browsers cannot attach custom headers to
+ * cross-site form posts, so once the SPA echoes the token this is a complete
+ * synchronizer-token defense independent of Origin/SameSite support.
+ */
+export function createCsrfTokenMiddleware(): RequestHandler {
+  return (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    const sessionToken = (req.session as { csrfToken?: string } | undefined)?.csrfToken;
+    const headerToken = req.headers['x-csrf-token'];
+    if (typeof sessionToken !== 'string' || headerToken === undefined) {
+      return next(); // legacy path: no token in session, or client does not participate
+    }
+    const presented = Array.isArray(headerToken) ? headerToken[0] : headerToken;
+    if (sessionToken === presented) return next();
+    res.status(403).json({ error: 'CSRF token mismatch' });
+  };
+}
+
 export function createApp(): express.Express {
   const app = express();
 
@@ -86,6 +110,9 @@ export function createApp(): express.Express {
   app.use(createOriginCheckMiddleware(env.nodeEnv, env.corsOrigins, env.appUrl, env.appUrlExplicit));
 
   app.use(cookieSession(buildSessionOptions(env.nodeEnv, env.sessionSecret)));
+  // After cookieSession so req.session is populated; before the routes so every
+  // mutation is guarded.
+  app.use(createCsrfTokenMiddleware());
 
   // Load the session user (if any) onto req.user.
   app.use((req, _res, next) => {

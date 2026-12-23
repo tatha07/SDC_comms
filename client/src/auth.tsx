@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, SESSION_EXPIRED_EVENT } from './api';
+import { api, setCsrfToken, SESSION_EXPIRED_EVENT } from './api';
 import type { UserDTO } from './types';
 
 interface AuthContextValue {
@@ -19,9 +19,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate();
 
   useEffect(() => {
-    api.get<{ user: UserDTO }>('/api/auth/me')
-      .then((d) => setUser(d.user))
-      .catch(() => setUser(null))
+    api.get<{ user: UserDTO; csrfToken?: string | null }>('/api/auth/me')
+      .then((d) => { setUser(d.user); setCsrfToken(d.csrfToken); })
+      .catch(() => { setUser(null); setCsrfToken(null); })
       .finally(() => setLoading(false));
   }, []);
 
@@ -45,22 +45,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { if (user) expiryRedirected.current = false; }, [user]);
 
   const login = useCallback(async (email: string, password: string) => {
-    const d = await api.post<{ user: UserDTO }>('/api/auth/login', { email, password });
+    const d = await api.post<{ user: UserDTO; csrfToken?: string }>('/api/auth/login', { email, password });
     setUser(d.user);
+    setCsrfToken(d.csrfToken);
   }, []);
 
   const logout = useCallback(async () => {
     try { await api.post('/api/auth/logout'); } finally {
       setUser(null);
+      setCsrfToken(null);
       navigate('/login');
     }
   }, [navigate]);
 
   const refreshUser = useCallback(async () => {
     try {
-      const d = await api.get<{ user: UserDTO }>('/api/auth/me');
+      const d = await api.get<{ user: UserDTO; csrfToken?: string | null }>('/api/auth/me');
       setUser(d.user);
-    } catch { setUser(null); }
+      setCsrfToken(d.csrfToken);
+    } catch { setUser(null); setCsrfToken(null); }
   }, []);
 
   const value = useMemo(

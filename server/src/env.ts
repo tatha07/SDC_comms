@@ -11,9 +11,15 @@ loadEnv({ path: path.join(__dirname, '../.env') });
  */
 export const DEV_SESSION_SECRET = 'dev-only-insecure-session-secret-change-me';
 
-/** Lowercase + strip trailing slashes so origin comparisons are exact-match after normalization. */
+/** Lowercase + strip trailing slashes so origin comparisons are exact-match after normalization.
+ * Trailing slashes are trimmed with a loop, not a regex: an unbounded `\/+$` pattern over a
+ * user-supplied Origin header is flagged (and rightly so) as a potential super-linear scan. */
 export function normalizeOrigin(origin: string): string {
-  return origin.trim().toLowerCase().replace(/\/+$/, '');
+  let normalized = origin.trim().toLowerCase();
+  while (normalized.endsWith('/')) {
+    normalized = normalized.slice(0, -1);
+  }
+  return normalized;
 }
 
 /** CORS_ORIGINS is a comma-separated origin list; empty in dev unless explicitly set. */
@@ -55,8 +61,10 @@ export function validateProductionEnv(input: ProductionEnvInput): void {
     );
   }
   if (secret && secret.length < 32) {
+    // The message deliberately does NOT interpolate any property of the secret itself (not even
+    // its length): anything derived from process.env is taint that reaches this clear-text log.
     violations.push(
-      `SESSION_SECRET must be at least 32 characters (got ${secret.length}) to resist brute-forcing the cookie signature.`
+      'SESSION_SECRET must be at least 32 characters to resist brute-forcing the cookie signature.'
     );
   }
 

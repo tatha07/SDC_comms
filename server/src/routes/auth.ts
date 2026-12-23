@@ -6,6 +6,7 @@ import { verifyPassword } from '../lib/password';
 import { userDTO } from '../lib/serialize';
 import { normalizeRole } from '../lib/constants';
 import { loginLimiter } from '../lib/rate-limit';
+import { generateCsrfToken } from '../lib/session';
 import type { AuthUser } from '../lib/auth-middleware';
 
 const router = Router();
@@ -48,7 +49,11 @@ router.post('/login', aw(async (req, res) => {
     department: user.department,
   };
   (req.session as Record<string, unknown>).user = authUser;
-  res.json({ user: userDTO(user) });
+  // Double-submit CSRF token: stored in the (signed, HttpOnly) session and returned to
+  // the SPA so it can echo it back on mutations via the x-csrf-token header.
+  const csrfToken = generateCsrfToken();
+  (req.session as Record<string, unknown>).csrfToken = csrfToken;
+  res.json({ user: userDTO(user), csrfToken });
 }));
 
 router.post('/logout', aw((req, res) => {
@@ -59,7 +64,10 @@ router.post('/logout', aw((req, res) => {
 
 router.get('/me', aw((req, res) => {
   if (!req.user) throw httpError(401, 'Authentication required');
-  res.json({ user: req.user });
+  // Sessions issued before the CSRF-token feature have none — null keeps those clients
+  // on the legacy (headerless) path instead of forcing a re-login.
+  const csrfToken = (req.session as { csrfToken?: string } | undefined)?.csrfToken ?? null;
+  res.json({ user: req.user, csrfToken });
 }));
 
 export default router;

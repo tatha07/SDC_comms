@@ -240,3 +240,58 @@ describe('CSRF origin validation (app-level origin check)', () => {
     expect(res.status).toBe(200);
   });
 });
+
+// ---------------------------------------------------------------- CSRF double-submit token
+// Q.1 follow-up: the session carries a csrfToken issued at login; mutations that
+// PRESENT an x-csrf-token header must match it. Headerless requests (curl, tests,
+// legacy clients) keep working - the origin allowlist still guards them.
+describe('CSRF double-submit token (opt-in x-csrf-token path)', () => {
+  it('login issues a csrfToken and /api/auth/me returns the same token', async () => {
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'lead@test.dev', password: 'password123' });
+    expect(login.status).toBe(200);
+    expect(typeof login.body.csrfToken).toBe('string');
+    expect((login.body.csrfToken as string).length).toBeGreaterThanOrEqual(64);
+    const me = await request(app).get('/api/auth/me').set('Cookie', login.headers['set-cookie'] ?? []);
+    expect(me.status).toBe(200);
+    expect(me.body.csrfToken).toBe(login.body.csrfToken);
+  });
+
+  it('rejects a mismatched x-csrf-token on an unsafe method (403)', async () => {
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'lead@test.dev', password: 'password123' });
+    const cookie = login.headers['set-cookie'] ?? [];
+    const res = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', cookie)
+      .set('x-csrf-token', 'forged-token-value');
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('CSRF token mismatch');
+    // the session survives the rejected logout
+    const me = await request(app).get('/api/auth/me').set('Cookie', cookie);
+    expect(me.status).toBe(200);
+  });
+
+  it('accepts the matching x-csrf-token', async () => {
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'lead@test.dev', password: 'password123' });
+    const res = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', login.headers['set-cookie'] ?? [])
+      .set('x-csrf-token', login.body.csrfToken);
+    expect(res.status).toBe(204);
+  });
+
+  it('requests WITHOUT the header keep working (legacy path, origin check still applies)', async () => {
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'lead@test.dev', password: 'password123' });
+    const res = await request(app)
+      .post('/api/auth/logout')
+      .set('Cookie', login.headers['set-cookie'] ?? []);
+    expect(res.status).toBe(204);
+  });
+});
