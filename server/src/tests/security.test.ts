@@ -206,3 +206,37 @@ describe('error middleware never leaks stack traces', () => {
     expect(res.json).toHaveBeenCalledWith({ error: 'Authentication required' });
   });
 });
+
+// ---------------------------------------------------------------- CSRF origin validation
+// Defense-in-depth on top of SameSite=Lax cookies: state-changing requests carrying
+// an Origin header we did not configure are rejected as cross-site forgeries.
+describe('CSRF origin validation (app-level origin check)', () => {
+  it('rejects state-changing requests from untrusted origins (403)', async () => {
+    const res = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'https://evil.example')
+      .send({ email: 'lead@test.dev', password: 'password123' });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('Cross-origin request rejected');
+  });
+
+  it('accepts state-changing requests from allowlisted (dev) origins — the route decides the outcome', async () => {
+    const res = await request(app)
+      .post('/api/auth/login')
+      .set('Origin', 'http://localhost:5173')
+      .send({ email: 'lead@test.dev', password: 'definitely-wrong' });
+    expect(res.status).toBe(401); // origin passed the check; credentials failed — NOT 403
+  });
+
+  it('accepts requests without an Origin header (non-browser clients like curl/tests)', async () => {
+    const res = await request(app)
+      .post('/api/auth/login')
+      .send({ email: 'lead@test.dev', password: 'definitely-wrong' });
+    expect(res.status).toBe(401);
+  });
+
+  it('allows safe methods (GET) from any origin', async () => {
+    const res = await request(app).get('/api/health').set('Origin', 'https://evil.example');
+    expect(res.status).toBe(200);
+  });
+});

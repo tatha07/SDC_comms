@@ -64,9 +64,10 @@ export function validateProductionEnv(input: ProductionEnvInput): void {
   if (!databaseUrl) {
     violations.push('DATABASE_URL is not set. Production requires the PostgreSQL connection string.');
   } else if (!/^postgres(ql)?:\/\//.test(databaseUrl)) {
+    // Never echo the URL value here — connection strings can embed credentials
+    // (postgres://user:password@host) and this message is printed to clear text.
     violations.push(
-      `DATABASE_URL must start with postgres:// or postgresql:// in production ` +
-        `(got "${databaseUrl.slice(0, 24)}${databaseUrl.length > 24 ? '…' : ''}") — ` +
+      'DATABASE_URL must start with postgres:// or postgresql:// in production — ' +
         'file: SQLite URLs are demo/test only.'
     );
   }

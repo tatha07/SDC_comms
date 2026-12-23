@@ -1,10 +1,11 @@
 import express from 'express';
 import cookieSession from 'cookie-session';
 import path from 'node:path';
-import { env } from './env';
+import { env, normalizeOrigin } from './env';
 import { errorMiddleware } from './lib/errors';
 import { buildSessionOptions } from './lib/session';
 import { normalizeRole } from './lib/constants';
+import { buildAllowedOrigins } from './sockets';
 import { prisma } from './db';
 import type { AuthUser } from './lib/auth-middleware';
 import type { RequestHandler } from 'express';
@@ -45,6 +46,33 @@ export function createSecurityHeadersMiddleware(nodeEnv: string): RequestHandler
   };
 }
 
+/**
+ * CSRF protection via Origin validation (OWASP-recommended defense for cookie-session
+ * apps, layered on top of SameSite=Lax cookies): browsers attach an Origin header to
+ * every cross-site state-changing request, so any POST/PUT/PATCH/DELETE carrying an
+ * Origin we did not configure is a cross-site forgery attempt and is rejected.
+ *  - Safe methods (GET/HEAD/OPTIONS) pass — they are idempotent and cannot forge state.
+ *  - Requests WITHOUT an Origin header are non-browser clients (curl, tests, server-to-
+ *    server) — not CSRF-able, and authentication is still enforced downstream.
+ * The allowlist is the SAME one Socket.IO uses (buildAllowedOrigins): CORS_ORIGINS +
+ * APP_URL in production, the documented local dev origins in dev/test.
+ */
+export function createOriginCheckMiddleware(
+  nodeEnv: string,
+  corsOrigins: string[],
+  appUrl: string,
+  appUrlExplicit = true,
+): RequestHandler {
+  const allowed = new Set(buildAllowedOrigins(nodeEnv, corsOrigins, appUrl, appUrlExplicit));
+  return (req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return next();
+    const origin = req.headers.origin;
+    if (!origin) return next();
+    if (allowed.has(normalizeOrigin(origin))) return next();
+    res.status(403).json({ error: 'Cross-origin request rejected' });
+  };
+}
+
 export function createApp(): express.Express {
   const app = express();
 
@@ -55,6 +83,7 @@ export function createApp(): express.Express {
   app.set('trust proxy', env.trustProxy ? 1 : false);
   app.use(express.json({ limit: '1mb' }));
   app.use(createSecurityHeadersMiddleware(env.nodeEnv));
+  app.use(createOriginCheckMiddleware(env.nodeEnv, env.corsOrigins, env.appUrl, env.appUrlExplicit));
 
   app.use(cookieSession(buildSessionOptions(env.nodeEnv, env.sessionSecret)));
 
