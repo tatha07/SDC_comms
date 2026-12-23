@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { api } from '../api';
 import { useData } from '../hooks';
-import { getSocket } from '../socket';
+import { getSocket, joinTaskRoom, leaveTaskRoom } from '../socket';
 import { useToast } from '../components/Toast';
 import Button from '../components/Button';
 import Modal from '../components/Modal';
@@ -431,15 +431,12 @@ export default function TaskDetail() {
     if (tab === 'discussion' && !messagesTried && !messagesLoading) loadMessages();
   }, [tab, messagesTried, messagesLoading, loadMessages]);
 
-  /* realtime: join the task room; append live messages; refresh on task updates */
+  /* realtime: join the task room (tracked for rejoin on reconnect); append
+   * live messages id-deduped (the sender's own POST response and the room
+   * echo deliver the same id); refresh on task updates; leave on deletion. */
   useEffect(() => {
     if (!id) return;
-    const socket = getSocket();
-    socket.emit('task:join', { taskId: id }, (ack?: { ok?: boolean }) => {
-      if (ack && ack.ok === false) {
-        // Not a participant — discussion stays restricted (server enforces room access).
-      }
-    });
+    joinTaskRoom(id);
     const onMessage = (payload: { message: MessageDTO } | null) => {
       const m = payload?.message;
       if (!m) return;
@@ -448,14 +445,26 @@ export default function TaskDetail() {
     const onUpdate = (payload: { taskId?: string } | null) => {
       if (!payload?.taskId || payload.taskId === id) refresh();
     };
+    const onDeleted = (payload: { taskId?: string } | null) => {
+      // Strict match: only react to a well-formed event naming THIS task — a malformed
+      // payload must be ignored, not treated as a deletion (mirrors onUpdate's guard).
+      if (payload?.taskId !== id) return;
+      // The room membership dies with the unmount below; just tell the user
+      // and route them away so no stranded detail view shows stale data.
+      toast.push('This task was deleted', 'error');
+      navigate('/tasks');
+    };
+    const socket = getSocket();
     socket.on('task:message:new', onMessage);
     socket.on('task:update', onUpdate);
+    socket.on('task:deleted', onDeleted);
     return () => {
-      socket.emit('task:leave', { taskId: id });
+      leaveTaskRoom(id);
       socket.off('task:message:new', onMessage);
       socket.off('task:update', onUpdate);
+      socket.off('task:deleted', onDeleted);
     };
-  }, [id, refresh]);
+  }, [id, refresh, toast, navigate]);
 
   /* keep the chat pinned to the newest message */
   useEffect(() => {

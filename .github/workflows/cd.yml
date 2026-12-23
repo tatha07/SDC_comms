@@ -98,11 +98,16 @@ jobs:
       - name: Validate server/client artifacts against build metadata
         run: node scripts/validate-artifacts.mjs check artifact
       - name: Readiness summary
+        # Deliberate wording: this pipeline BUILDS and VALIDATES — it never deploys.
+        # The summary must not read as a deployment success claim.
         run: |
-          echo "### Deployment readiness: READY" >> $GITHUB_STEP_SUMMARY
-          echo "Quality gates: verify job passed (lint, typecheck, tests, builds, security audits upstream in CI)." >> $GITHUB_STEP_SUMMARY
-          echo "Artifact: sdc-workspace-dist validated byte-for-byte against deploy/metadata.json." >> $GITHUB_STEP_SUMMARY
-          echo "Deployment target: MANUAL HANDOFF — see docs/ci.md (no hosting credentials in this repository)." >> $GITHUB_STEP_SUMMARY
+          echo "### Release artifacts READY — deployment is MANUAL" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "This pipeline built and validated the release; **no deployment has happened** — there is no hosting target or deployment credential in this repository (by design)." >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- Quality gates: verify job passed (lint, typecheck, tests, builds; runtime security audits run in CI on the same commit)." >> $GITHUB_STEP_SUMMARY
+          echo "- Artifact: sdc-workspace-dist re-validated byte-for-byte against its deploy/metadata.json checksums." >> $GITHUB_STEP_SUMMARY
+          echo "- Next step (manual handoff): download the artifact and follow docs/ci.md — after deploying, dispatch this workflow with the deployed \`base_url\` to run the post-deployment health check." >> $GITHUB_STEP_SUMMARY
 
   post-deploy-health-check:
     name: Post-deployment health check

@@ -9,7 +9,7 @@ import { useToast } from '../components/Toast';
 import { api } from '../api';
 import { getSocket } from '../socket';
 import { useData } from '../hooks';
-import { NotificationDTO } from '../types';
+import { NotificationDTO, asNotificationDTO } from '../types';
 import { relTime } from '../utils';
 import '../styles/pages-core.css';
 
@@ -50,17 +50,29 @@ function NotifIcon({ type }: { type: string }) {
 }
 
 export default function Notifications() {
-  const { data, error, loading, refresh } = useData<{ notifications: NotificationDTO[] }>('/api/notifications');
+  const { data, error, loading, refresh, setData } = useData<{ notifications: NotificationDTO[] }>('/api/notifications');
   const [filter, setFilter] = useState<FeedFilter>('all');
   const { push } = useToast();
   const navigate = useNavigate();
 
   useEffect(() => {
     const socket = getSocket();
-    const handler = () => refresh();
+    const handler = (payload: unknown) => {
+      // Surface the new notification instantly, deduped by id (the same event
+      // can be re-delivered, and the refetch below replaces the merged list
+      // with authoritative server state).
+      const n = asNotificationDTO(payload);
+      if (n) {
+        setData((prev) => {
+          if (!prev || prev.notifications.some((x) => x.id === n.id)) return prev;
+          return { notifications: [n, ...prev.notifications] };
+        });
+      }
+      refresh();
+    };
     socket.on('notification:new', handler);
     return () => { socket.off('notification:new', handler); };
-  }, [refresh]);
+  }, [refresh, setData]);
 
   const all = data?.notifications ?? [];
   const unread = all.filter((n) => !n.read);

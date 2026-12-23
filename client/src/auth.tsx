@@ -1,6 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api } from './api';
+import { api, SESSION_EXPIRED_EVENT } from './api';
 import type { UserDTO } from './types';
 
 interface AuthContextValue {
@@ -24,6 +24,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       .catch(() => setUser(null))
       .finally(() => setLoading(false));
   }, []);
+
+  /* Session-expiry handling: api.ts dispatches SESSION_EXPIRED_EVENT when a
+   * non-auth request 401s (session died mid-use). Sign the user out and
+   * redirect to /login ONCE per expiry episode — parallel page fetches can
+   * all 401 together, and stacked navigations would pollute history. A
+   * subsequent login re-arms the guard so the next expiry redirects again. */
+  const expiryRedirected = useRef(false);
+  useEffect(() => {
+    const onSessionExpired = () => {
+      setUser(null);
+      if (expiryRedirected.current) return;
+      expiryRedirected.current = true;
+      navigate('/login');
+    };
+    window.addEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED_EVENT, onSessionExpired);
+  }, [navigate]);
+
+  useEffect(() => { if (user) expiryRedirected.current = false; }, [user]);
 
   const login = useCallback(async (email: string, password: string) => {
     const d = await api.post<{ user: UserDTO }>('/api/auth/login', { email, password });

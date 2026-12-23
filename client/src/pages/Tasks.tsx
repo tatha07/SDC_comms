@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../auth';
 import { api } from '../api';
 import { useData } from '../hooks';
+import { getSocket } from '../socket';
 import { useToast } from '../components/Toast';
 import PageHeader from '../components/PageHeader';
 import Button from '../components/Button';
@@ -55,8 +56,24 @@ export default function Tasks() {
     return qs ? `/api/tasks?${qs}` : '/api/tasks';
   })();
 
-  const { data, loading, error, refresh } = useData<{ tasks: TaskCardDTO[] }>(path);
+  const { data, loading, error, refresh, setData } = useData<{ tasks: TaskCardDTO[] }>(path);
   const tasks = data?.tasks ?? [];
+
+  /* Realtime deletion: when the server reports a task was deleted, drop it
+   * from the currently rendered list immediately (id match). The next regular
+   * refresh/poll reconciles fully; this only keeps the open view honest. */
+  useEffect(() => {
+    const socket = getSocket();
+    const onDeleted = (payload: { taskId?: string } | null) => {
+      const deletedId = payload?.taskId;
+      if (!deletedId) return;
+      setData((prev) => (prev && prev.tasks.some((t) => t.id === deletedId)
+        ? { ...prev, tasks: prev.tasks.filter((t) => t.id !== deletedId) }
+        : prev));
+    };
+    socket.on('task:deleted', onDeleted);
+    return () => { socket.off('task:deleted', onDeleted); };
+  }, [setData]);
 
   const clearProjectFilter = () => {
     const next = new URLSearchParams(searchParams);

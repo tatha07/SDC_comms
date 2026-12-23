@@ -4,18 +4,23 @@
   "private": true,
   "description": "SDC Workspace — task management and collaboration platform for the Software Development Club (V1)",
   "scripts": {
-    "install-all": "npm --prefix server install && npm --prefix client install",
-    "setup": "npm run install-all && npm --prefix server run db:generate && npm --prefix server run db:push && npm --prefix server run db:seed",
-    "setup:demo": "npm run install-all && npm --prefix server run demo:generate && npm --prefix server run demo:push && npm --prefix server run db:seed",
+    "install-all": "npm install && npm --prefix server install && npm --prefix client install",
+    "setup": "npm run install-all && npm --prefix server run generate:all && npm --prefix server run db:push && npm --prefix server run db:seed",
+    "setup:demo": "npm run install-all && npm --prefix server run generate:all && npm --prefix server run demo:push && npm --prefix server run demo:seed",
     "build": "npm --prefix client run build && npm --prefix server run build",
-    "dev": "npm run dev:server & npm run dev:client",
+    "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:server\" \"npm:dev:client\"",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
+    "dev:demo": "concurrently -k -n api,web -c blue,green \"npm:dev:demo:server\" \"npm:dev:client\"",
+    "dev:demo:server": "npm --prefix server run dev:demo",
     "test": "npm --prefix server run test && npm --prefix client run test",
     "audit": "npm --prefix server run audit && npm --prefix client run audit",
     "lint": "npm --prefix server run lint && npm --prefix client run lint",
     "typecheck": "npm --prefix server run typecheck && npm --prefix client run typecheck",
     "verify": "npm run lint && npm run typecheck && npm test && npm run build",
     "start": "npm --prefix server run start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
   }
 }

@@ -5,6 +5,7 @@ import { prisma } from '../db';
 import { verifyPassword } from '../lib/password';
 import { userDTO } from '../lib/serialize';
 import { normalizeRole } from '../lib/constants';
+import { loginLimiter } from '../lib/rate-limit';
 import type { AuthUser } from '../lib/auth-middleware';
 
 const router = Router();
@@ -15,14 +16,29 @@ const loginSchema = z.object({
 });
 
 router.post('/login', aw(async (req, res) => {
+  // Brute-force gate (S5): two fixed windows — per source IP and per email — checked
+  // together BEFORE any password work. Blocked attempts get 429 + Retry-After with a
+  // generic message; only FAILED logins consume quota (see lib/rate-limit.ts).
+  const ip = req.ip ?? 'unknown';
+  const rawEmail = (req.body as { email?: unknown } | undefined)?.email;
+  const emailKey = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+  const decision = loginLimiter.check(ip, emailKey);
+  if (!decision.allowed) {
+    res.setHeader('Retry-After', String(decision.retryAfterSeconds));
+    throw httpError(429, 'Too many login attempts. Try again later.');
+  }
+
   const input = loginSchema.parse(req.body);
   const user = await prisma.user.findUnique({
     where: { email: input.email.toLowerCase() },
     include: { department: { select: { id: true, name: true, slug: true } } },
   });
   if (!user || !(await verifyPassword(input.password, user.passwordHash))) {
+    loginLimiter.recordFailure(ip, emailKey);
+    // Deliberately identical for unknown email vs wrong password — no account enumeration.
     throw httpError(401, 'Invalid email or password');
   }
+  loginLimiter.recordSuccess(emailKey);
   const authUser: AuthUser = {
     id: user.id,
     name: user.name,

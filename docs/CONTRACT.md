@@ -44,6 +44,11 @@ their respective departments.
 
 Participants of a task = original assigner (`createdById`) + ACTIVE (non-rejected) assignees + coordinator + LEAD/CO_LEAD of the task's department. (The former club-wide management clause was removed with the role.) Subtask assignees are always drawn from parent assignees, so they are covered by "active assignees".
 
+Legacy DB role aliases (`DEPT_LEAD`, `DEPT_CO_LEAD`, `MEMBER`) normalize to `LEAD`/`CO_LEAD`/`CORE_MEMBER`
+in sessions; every role-filtered DATABASE query includes the legacy values as well
+(`LEAD_TEAM_ROLE_VALUES` / `CORE_MEMBER_ROLE_VALUES` in src/lib/constants.ts), so legacy-role users are
+counted as participants/leads everywhere.
+
 ## Data model (prisma/schema.prisma)
 
 Status values are plain strings, validated with zod in services.
@@ -53,6 +58,20 @@ Status values are plain strings, validated with zod in services.
 - `Subtask.status`: `ASSIGNED | IN_PROGRESS | SUBMITTED | ACCEPTED | CHANGES_REQUESTED`
 - Announcement `departmentId = null` means club-wide — legacy display-only: creation now accepts
   only the author's own department (see Announcements).
+- `Notification.dedupeKey` (nullable, UNIQUE): concurrency-safe dedupe for deadline reminders
+  ("<userId>:DEADLINE_APPROACHING:<taskId>"). NULL for all other types.
+- `TaskCreationKey` (`@@unique([key, userId])`, cascades with user+task): Idempotency-Key receipts
+  for POST /tasks, lazily garbage-collected after 24h.
+- Secondary indexes: Task (departmentId, status, projectId, createdById, updatedAt, deadline),
+  TaskAssignment (userId), Subtask (taskId, assigneeId), TaskTag (tagId), Message (taskId),
+  TaskActivity (taskId), Notification (userId+read, taskId), Announcement (departmentId),
+  Project (departmentId), User (departmentId) — one per hot filter/order path.
+
+Migration notes: the product (PostgreSQL) database picks the new column/table/indexes up via
+`npm --prefix server run db:push` (or `prisma migrate dev`). The SQLite demo/test databases are
+force-reset and re-derived from `schema.prisma` by `demo:push` / `test:prepare`
+(scripts/make-sqlite-schema.mjs) — no manual sqlite migration is ever needed. The nullable UNIQUE
+`dedupeKey` behaves identically on both providers (multiple NULLs are allowed).
 
 ## Task lifecycle (state machine)
 
@@ -95,24 +114,38 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 
 ### Tasks
 - `GET /tasks?departmentId=&status=&tagId=&q=&assigneeId=&mine=1&projectId=` → `{tasks: TaskCardDTO[]}`
+  Optional pagination: `limit` (1..200, whole number) and `offset` (>=0). **Absent** → the full list
+  (the shipped frontend sends neither). Invalid values (non-numeric, out of range) → 400.
   `TaskCardDTO = {id, title, status, department {id,name,slug}, createdById, creatorName, deadline, tags: Tag[], assignees: {id,name}[], coordinatorName?, assignmentCount, submittedCount, acceptedSubtasks, totalSubtasks, projectId?, createdAt, updatedAt}`
 - `POST /tasks` leadership (leads/co-leads, own dept only) `{title, description, departmentId, deadline?, tagIds?: string[], assigneeIds: string[], coordinatorId?, subtasks?: [{title, description?, assigneeId?, deadline?}]}` → `{task: TaskDetailDTO}`
   Creates TaskAssignment(ACTIVE) per assignee, notifies + EMAILS each assignee, logs activity, auto-status ASSIGNED. If coordinatorId set it must be in assigneeIds.
+  Everything (task + assignments + tags + subtasks + activity + notifications) commits in ONE transaction; socket emits and emails run after commit and never fail the request.
+  **Optional `Idempotency-Key` header** (any non-empty string <=200 chars, e.g. a uuid/v4): a retry with the same key returns the ORIGINAL task (200, same body shape) instead of creating a duplicate. Two concurrent requests with the same key converge on one task. Receipts (`TaskCreationKey` rows) are lazily garbage-collected after 24h. No header → behavior unchanged.
 - `GET /tasks/:id` → `{task: TaskDetailDTO}` (club-wide read). `TaskDetailDTO` = TaskCardDTO + `{description, assignments: TaskAssignmentDTO[], subtasks: SubtaskDTO[], project?, myAssignment?, coordinatorId, isCoordinator, isCreator}`
   `TaskAssignmentDTO = {id, user: UserDTO, status, rejectionReason?, rejectedAt?}`; `SubtaskDTO = {id, title, description, assignee?: UserDTO, status, deadline?, tags: Tag[], createdById, createdAt, updatedAt}`
-- `PATCH /tasks/:id` creator only — `{title?, description?, deadline?, departmentId?, tagIds?}`
+- `PATCH /tasks/:id` creator only — `{title?, description?, deadline?, departmentId?, tagIds?}`. **The
+  department is immutable after creation**: sending a different `departmentId` → 400
+  (`Task department cannot be changed after creation`); sending the same one is a tolerated no-op.
 - `DELETE /tasks/:id` creator OR lead/co-lead of the task's department → 204 (cascades; linked
-  notifications are purged; no new notification is sent for deletion)
-- `POST /tasks/:id/assignees` creator only `{userIds: string[]}` (not already assigned) → task detail
+  notifications are purged atomically with the delete; after commit the `task:deleted` event
+  is pushed to the task room so open detail views navigate away instead of showing stale data;
+  no new notification is sent for deletion)
+- `POST /tasks/:id/assignees` creator only `{userIds: string[]}` (not already assigned) → task detail.
+  A concurrent duplicate add hits the DB unique constraint and returns 409 (never a 500).
 - `DELETE /tasks/:id/assignees/:userId` creator only (cannot remove coordinator unless coordinatorId cleared first)
 - `PUT /tasks/:id/coordinator` creator OR lead/co-lead of the task's department `{coordinatorId | null}` (must be active assignee when non-null; `null` abolishes/clears the coordinator)
 - `POST /tasks/:id/reject` self-assignee, not coordinator, not already rejected; their subtasks become unassigned; `{reason}` (min 3 chars) → assignment REJECTED, notify creator+coordinator, activity log
-- `POST /tasks/:id/submit-assignment` — assignee marks their OWN assignment complete (ACTIVE → SUBMITTED, notify creator; triggers the auto-review rule below). Only for tasks WITHOUT subtasks (with subtasks, members submit subtasks instead).
+- `POST /tasks/:id/submit-assignment` — assignee marks their OWN assignment complete (ACTIVE → SUBMITTED, notify creator; triggers the auto-review rule below). Only for tasks WITHOUT subtasks (with subtasks, members submit subtasks instead). A duplicate/concurrent submit → 409 (the transition succeeds exactly once).
 - `POST /tasks/:id/submit` (submit for final review) coordinator only; requires status IN_PROGRESS/CHANGES_REQUESTED and every subtask ACCEPTED (no unassigned subtasks) → UNDER_REVIEW, notify creator + activity + `task:update` socket event. (When a task has no subtasks the transition to UNDER_REVIEW happens automatically when every ACTIVE assignment is SUBMITTED — no manual submit needed.)
-- `POST /tasks/:id/approve` creator only, UNDER_REVIEW → COMPLETED, notify participants
+- `POST /tasks/:id/approve` creator only, UNDER_REVIEW → COMPLETED, notify participants. Duplicate/concurrent approve → exactly one success + one 409 (one activity row, one notification set).
 - `POST /tasks/:id/request-changes` creator only, UNDER_REVIEW → CHANGES_REQUESTED `{note}` (notify participants; note also stored as activity)
-- `GET /tasks/:id/activity` → `{activity: {id, type, detail, actorName?, createdAt}[]}`
+- `GET /tasks/:id/activity` → `{activity: {id, type, detail, actorName?, createdAt}[]}` — optional
+  `limit`/`offset` pagination (absent → full feed; invalid → 400), newest first
 - `POST /tasks/:id/read` → upsert TaskReadState to now (marks discussion read)
+
+All task/subtask state transitions use conditional updates inside transactions: a transition
+  succeeds exactly once. Duplicate or concurrent requests for the same transition get 409 — no
+  duplicate activity rows, no duplicate notifications, no conflicting statuses.
 
 ### Subtasks
 - `POST /tasks/:id/subtasks` coordinator or task creator `{title, description?, assigneeId? (must be ACTIVE parent assignee), deadline?, tagIds?}`
@@ -123,8 +156,9 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 - `POST /subtasks/:id/request-changes` coordinator or creator `{note}` (SUBMITTED → CHANGES_REQUESTED)
 
 ### Discussions
-- `GET /tasks/:id/messages` participants only → `{messages: MessageDTO[]}` (oldest first; client paginates by loading all for V1)
-- `POST /tasks/:id/messages` participants only `{body, parentId?}` → `{message: MessageDTO}`; broadcasts `task:message:new`; notifies other participants (mention scan: exact `@Full Name` → that user only, if participant)
+- `GET /tasks/:id/messages` participants only → `{messages: MessageDTO[]}` (oldest first; the shipped
+  client loads all for V1) — optional `limit`/`offset` pagination (absent → whole thread; invalid → 400)
+- `POST /tasks/:id/messages` participants only `{body, parentId?}` → `{message: MessageDTO}`; broadcasts `task:message:new`; notifies other participants (mention scan: exact `@Full Name` → that user only, if participant). Message + notification rows commit atomically; socket emits run after commit.
 - `GET /tasks/:id/unread` → `{unread: number}` (messages newer than TaskReadState.lastReadAt, excluding own)
 
 `MessageDTO = {id, taskId, author: {id,name}, body, parentId?, createdAt}`
@@ -163,6 +197,8 @@ Server → client:
 - `notification:new` `NotificationDTO` → room `user:{id}` (joined automatically at connect)
 - `task:message:new` `{message: MessageDTO}` → room `task:{taskId}`
 - `task:update` `{taskId, status, updatedAt}` → room `task:{taskId}`
+- `task:deleted` `{taskId}` → room `task:{taskId}` (emitted after DELETE /tasks/:id commits; the
+  client navigates open detail views away)
 
 ## Notifications + email matrix
 
@@ -180,6 +216,13 @@ Server → client:
 | Deadline approaching (≤48h, hourly scan, dedupe per user+task) | creator, active assignees, coordinator | no |
 | Announcement published | audience (own department; club-wide creation removed) | no |
 | Task deleted | none — linked notifications are purged (no stale links) | no |
+
+Deadline-reminder dedupe is CONCURRENCY-SAFE: each reminder row carries a unique
+`Notification.dedupeKey = "<userId>:DEADLINE_APPROACHING:<taskId>"` (nullable unique column; every
+other notification type keeps NULL and is unaffected). Overlapping scans or restarts collide on
+the unique index and the loser treats Prisma P2002 as "already reminded". In-app notification rows
+are always written inside the same transaction as the mutation that caused them; socket emits and
+emails run strictly after commit and can never fail a committed request.
 
 Email provider: nodemailer with SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM/APP_URL env. If SMTP_HOST missing, log `EMAIL_SKIPPED` line. Only task assignment ever sends email.
 

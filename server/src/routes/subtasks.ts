@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
 import { NOTIFICATION_TYPES } from '../lib/constants';
-import { notifyMany } from '../services/notifications.service';
+import { createNotifications, emitNotificationRows } from '../services/notifications.service';
 import {
   requireUser,
   isoDateSchema,
@@ -17,6 +17,11 @@ import {
 
 const router = Router();
 
+/** Post-commit realtime refresh — best-effort, never fails a committed mutation. */
+function emitTaskRefresh(taskId: string): void {
+  emitTaskUpdateById(taskId).catch((err) => console.error('[realtime] task:update emit failed', err));
+}
+
 const patchSubtaskSchema = z.object({
   title: z.string().min(1, 'Subtask title is required').optional(),
   description: z.string().optional(),
@@ -25,7 +30,7 @@ const patchSubtaskSchema = z.object({
 });
 
 // PATCH /:id — coordinator or task creator. Reassignment must stay within the
-// parent task's ACTIVE assignees.
+// parent task's ACTIVE assignees (re-checked inside the tx).
 router.patch('/:id', aw(async (req, res) => {
   const user = requireUser(req);
   const sub = await getSubtaskOr404(req.params.id);
@@ -36,23 +41,23 @@ router.patch('/:id', aw(async (req, res) => {
   if (input.title !== undefined) data.title = input.title;
   if (input.description !== undefined) data.description = input.description;
   if (input.deadline !== undefined) data.deadline = input.deadline; // null clears
-  if (input.assigneeId !== undefined) {
-    if (input.assigneeId === null) {
-      data.assigneeId = null;
-    } else {
-      const assignment = await prisma.taskAssignment.findUnique({
+  if (input.assigneeId !== undefined) data.assigneeId = input.assigneeId ?? null;
+  if (Object.keys(data).length === 0) throw httpError(400, 'No subtask changes provided');
+
+  await prisma.$transaction(async (tx) => {
+    if (input.assigneeId) {
+      // active-assignee gate re-read inside the tx (assignment may have changed since)
+      const assignment = await tx.taskAssignment.findUnique({
         where: { taskId_userId: { taskId: sub.taskId, userId: input.assigneeId } },
       });
       if (!assignment || assignment.status !== 'ACTIVE') {
         throw httpError(403, 'Subtask assignee must be an active assignee of the parent task');
       }
-      data.assigneeId = input.assigneeId;
     }
-  }
-  if (Object.keys(data).length === 0) throw httpError(400, 'No subtask changes provided');
-  await prisma.subtask.update({ where: { id: sub.id }, data });
-  await logActivity(sub.taskId, user.id, 'SUBTASK_UPDATED', `Subtask updated: ${input.title ?? sub.title}`);
-  await emitTaskUpdateById(sub.taskId);
+    await tx.subtask.update({ where: { id: sub.id }, data });
+    await logActivity(tx, sub.taskId, user.id, 'SUBTASK_UPDATED', `Subtask updated: ${input.title ?? sub.title}`);
+  });
+  emitTaskRefresh(sub.taskId);
   res.json({ subtask: serializeSubtask(await getSubtaskOr404(sub.id)) });
 }));
 
@@ -61,15 +66,18 @@ router.delete('/:id', aw(async (req, res) => {
   const user = requireUser(req);
   const sub = await getSubtaskOr404(req.params.id);
   requireSubtaskManager(sub.task, user.id);
-  await logActivity(sub.taskId, user.id, 'SUBTASK_DELETED', `Subtask deleted: ${sub.title}`);
-  await prisma.subtask.delete({ where: { id: sub.id } });
-  await emitTaskUpdateById(sub.taskId);
+  await prisma.$transaction(async (tx) => {
+    await logActivity(tx, sub.taskId, user.id, 'SUBTASK_DELETED', `Subtask deleted: ${sub.title}`);
+    await tx.subtask.delete({ where: { id: sub.id } });
+  });
+  emitTaskRefresh(sub.taskId);
   res.status(204).end();
 }));
 
 // POST /:id/submit — the subtask assignee only (ASSIGNED | IN_PROGRESS |
 // CHANGES_REQUESTED → SUBMITTED). Notifies coordinator + creator, then runs the
-// parent auto-in-progress rule.
+// parent auto-in-progress rule. Conditional UPDATE: a duplicate/concurrent submit
+// succeeds exactly once — the loser gets 409, never a second notification set.
 router.post('/:id/submit', aw(async (req, res) => {
   const user = requireUser(req);
   const sub = await getSubtaskOr404(req.params.id);
@@ -77,39 +85,61 @@ router.post('/:id/submit', aw(async (req, res) => {
   if (!['ASSIGNED', 'IN_PROGRESS', 'CHANGES_REQUESTED'].includes(sub.status)) {
     throw httpError(409, `Subtask cannot be submitted from status ${sub.status}`);
   }
-  await prisma.subtask.update({ where: { id: sub.id }, data: { status: 'SUBMITTED' } });
-  await logActivity(sub.taskId, user.id, 'SUBTASK_SUBMITTED', `Subtask submitted: ${sub.title}`);
-  const recipients = [sub.task.createdById];
-  if (sub.task.coordinatorId) recipients.push(sub.task.coordinatorId);
-  await notifyMany({
-    userIds: recipients,
-    type: NOTIFICATION_TYPES.SUBTASK_SUBMITTED,
-    title: `Subtask completed: ${sub.title}`,
-    body: `${user.name} submitted subtask "${sub.title}" in task "${sub.task.title}".`,
-    taskId: sub.taskId,
-    excludeUserId: user.id,
+
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    const moved = await tx.subtask.updateMany({
+      where: { id: sub.id, status: { in: ['ASSIGNED', 'IN_PROGRESS', 'CHANGES_REQUESTED'] } },
+      data: { status: 'SUBMITTED' },
+    });
+    if (moved.count === 0) {
+      const fresh = await tx.subtask.findUnique({ where: { id: sub.id }, select: { status: true } });
+      throw httpError(409, `Subtask cannot be submitted from status ${fresh?.status ?? sub.status}`);
+    }
+    await logActivity(tx, sub.taskId, user.id, 'SUBTASK_SUBMITTED', `Subtask submitted: ${sub.title}`);
+    const recipients = [sub.task.createdById];
+    if (sub.task.coordinatorId) recipients.push(sub.task.coordinatorId);
+    const rows = await createNotifications(tx, {
+      userIds: recipients,
+      type: NOTIFICATION_TYPES.SUBTASK_SUBMITTED,
+      title: `Subtask completed: ${sub.title}`,
+      body: `${user.name} submitted subtask "${sub.title}" in task "${sub.task.title}".`,
+      taskId: sub.taskId,
+      excludeUserId: user.id,
+    });
+    await maybeMarkInProgress(tx, sub.taskId, user.id);
+    return rows;
   });
-  await maybeMarkInProgress(sub.taskId, user.id);
-  await emitTaskUpdateById(sub.taskId);
+
+  emitNotificationRows(notificationRows);
+  emitTaskRefresh(sub.taskId);
   res.json({ subtask: serializeSubtask(await getSubtaskOr404(sub.id)) });
 }));
 
-// POST /:id/accept — coordinator or creator; SUBMITTED → ACCEPTED.
+// POST /:id/accept — coordinator or creator; SUBMITTED → ACCEPTED (exactly once).
 router.post('/:id/accept', aw(async (req, res) => {
   const user = requireUser(req);
   const sub = await getSubtaskOr404(req.params.id);
   requireSubtaskManager(sub.task, user.id);
   if (sub.status !== 'SUBMITTED') throw httpError(409, 'Only submitted subtasks can be accepted');
-  await prisma.subtask.update({ where: { id: sub.id }, data: { status: 'ACCEPTED' } });
-  await logActivity(sub.taskId, user.id, 'SUBTASK_ACCEPTED', `Subtask accepted: ${sub.title}`);
-  await emitTaskUpdateById(sub.taskId);
+
+  await prisma.$transaction(async (tx) => {
+    const moved = await tx.subtask.updateMany({
+      where: { id: sub.id, status: 'SUBMITTED' },
+      data: { status: 'ACCEPTED' },
+    });
+    if (moved.count === 0) {
+      throw httpError(409, 'Only submitted subtasks can be accepted');
+    }
+    await logActivity(tx, sub.taskId, user.id, 'SUBTASK_ACCEPTED', `Subtask accepted: ${sub.title}`);
+  });
+  emitTaskRefresh(sub.taskId);
   res.json({ subtask: serializeSubtask(await getSubtaskOr404(sub.id)) });
 }));
 
 const subtaskChangesSchema = z.object({ note: z.string().min(1, 'A note is required') });
 
 // POST /:id/request-changes — coordinator or creator; SUBMITTED → CHANGES_REQUESTED
-// with a note that is logged and sent to the subtask assignee.
+// with a note that is logged and sent to the subtask assignee (exactly once).
 router.post('/:id/request-changes', aw(async (req, res) => {
   const user = requireUser(req);
   const sub = await getSubtaskOr404(req.params.id);
@@ -118,15 +148,24 @@ router.post('/:id/request-changes', aw(async (req, res) => {
     throw httpError(409, 'Changes can only be requested on submitted subtasks');
   }
   const input = subtaskChangesSchema.parse(req.body);
-  await prisma.subtask.update({ where: { id: sub.id }, data: { status: 'CHANGES_REQUESTED' } });
-  await logActivity(
-    sub.taskId,
-    user.id,
-    'SUBTASK_CHANGES_REQUESTED',
-    `Changes requested on subtask "${sub.title}": ${input.note}`,
-  );
-  if (sub.assigneeId) {
-    await notifyMany({
+
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    const moved = await tx.subtask.updateMany({
+      where: { id: sub.id, status: 'SUBMITTED' },
+      data: { status: 'CHANGES_REQUESTED' },
+    });
+    if (moved.count === 0) {
+      throw httpError(409, 'Changes can only be requested on submitted subtasks');
+    }
+    await logActivity(
+      tx,
+      sub.taskId,
+      user.id,
+      'SUBTASK_CHANGES_REQUESTED',
+      `Changes requested on subtask "${sub.title}": ${input.note}`,
+    );
+    if (!sub.assigneeId) return [];
+    return createNotifications(tx, {
       userIds: [sub.assigneeId],
       type: NOTIFICATION_TYPES.SUBTASK_CHANGES_REQUESTED,
       title: `Changes requested: ${sub.title}`,
@@ -134,8 +173,10 @@ router.post('/:id/request-changes', aw(async (req, res) => {
       taskId: sub.taskId,
       excludeUserId: user.id,
     });
-  }
-  await emitTaskUpdateById(sub.taskId);
+  });
+
+  emitNotificationRows(notificationRows);
+  emitTaskRefresh(sub.taskId);
   res.json({ subtask: serializeSubtask(await getSubtaskOr404(sub.id)) });
 }));
 

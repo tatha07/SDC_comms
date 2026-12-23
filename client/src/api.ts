@@ -6,6 +6,15 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Dispatched on `window` when a request OUTSIDE /api/auth/* fails with 401 —
+ * the session expired or was revoked mid-use. AuthProvider listens, signs the
+ * user out and routes to /login. Auth-endpoint 401s (bad credentials on the
+ * login form, /api/auth/me probes) deliberately never dispatch it: the login
+ * page renders its own inline error and must not enter redirect handling.
+ */
+export const SESSION_EXPIRED_EVENT = 'sdc:session-expired';
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -16,6 +25,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   let data: unknown = null;
   try { data = await res.json(); } catch { data = null; }
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/api/auth/')) {
+      window.dispatchEvent(new CustomEvent(SESSION_EXPIRED_EVENT));
+    }
     const msg = (data as { error?: string } | null)?.error ?? `Request failed (${res.status})`;
     throw new ApiError(res.status, msg);
   }

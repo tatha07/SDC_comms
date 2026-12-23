@@ -8,7 +8,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { vi } from 'vitest';
 import { AuthProvider } from '../auth';
 import { ToastProvider } from '../components/Toast';
-import type { TaskCardDTO, UserDTO } from '../types';
+import type { MessageDTO, NotificationDTO, TaskCardDTO, TaskDetailDTO, UserDTO } from '../types';
 
 /* ---------- fixture factories ---------- */
 
@@ -53,6 +53,50 @@ export function taskCard(over: Partial<TaskCardDTO> = {}): TaskCardDTO {
     projectName: null,
     createdAt: ISO,
     updatedAt: ISO,
+    ...over,
+  };
+}
+
+/** Full task-detail fixture (TaskDetailDTO) built on the card defaults. */
+export function taskDetail(over: Partial<TaskDetailDTO> = {}): TaskDetailDTO {
+  return {
+    ...taskCard(),
+    description: 'Fix the broken footer links before launch.',
+    assignments: [],
+    subtasks: [],
+    project: null,
+    myAssignment: null,
+    coordinatorId: null,
+    isCoordinator: false,
+    isCreator: true,
+    ...over,
+  };
+}
+
+/** Discussion-message fixture (server DTO shape, docs/CONTRACT.md). */
+export function message(over: Partial<MessageDTO> = {}): MessageDTO {
+  return {
+    id: 'm-1',
+    taskId: 't-1',
+    author: { id: 'u-lead', name: 'Lata Lead' },
+    body: 'Hello there',
+    parentId: null,
+    createdAt: ISO,
+    ...over,
+  };
+}
+
+/** Notification fixture — the bare DTO the server emits on 'notification:new'. */
+export function notification(over: Partial<NotificationDTO> = {}): NotificationDTO {
+  return {
+    id: 'n-1',
+    type: 'TASK_ASSIGNED',
+    title: 'You were assigned a task',
+    body: 'Fix the footer',
+    taskId: 't-1',
+    announcementId: null,
+    read: false,
+    createdAt: ISO,
     ...over,
   };
 }

@@ -1,5 +1,5 @@
 import { prisma } from '../db';
-import { ROLES } from './constants';
+import { LEAD_TEAM_ROLE_VALUES } from './constants';
 import type { AuthUser } from './auth-middleware';
 
 /**
@@ -7,6 +7,11 @@ import type { AuthUser } from './auth-middleware';
  * original assigner, ACTIVE (non-rejected) assignees, coordinator, and the LEAD/CO_LEAD
  * users of the task's department. (Subtask assignees are parent assignees by rule, so
  * they are already covered.)
+ *
+ * The lead-team DB filter includes the legacy DEPT_LEAD/DEPT_CO_LEAD role values: they
+ * normalize to LEAD/CO_LEAD in sessions, but a raw `role IN ('LEAD','CO_LEAD')` query
+ * would silently exclude them from participants (discussion auth, socket room auth,
+ * notification audiences).
  */
 export async function getTaskParticipants(taskId: string): Promise<string[]> {
   const task = await prisma.task.findUnique({
@@ -21,7 +26,7 @@ export async function getTaskParticipants(taskId: string): Promise<string[]> {
   if (!task) return [];
 
   const leads = await prisma.user.findMany({
-    where: { role: { in: [ROLES.LEAD, ROLES.CO_LEAD] }, departmentId: task.departmentId },
+    where: { role: { in: LEAD_TEAM_ROLE_VALUES }, departmentId: task.departmentId },
     select: { id: true },
   });
 

@@ -3,9 +3,11 @@ import cookieSession from 'cookie-session';
 import path from 'node:path';
 import { env } from './env';
 import { errorMiddleware } from './lib/errors';
+import { buildSessionOptions } from './lib/session';
 import { normalizeRole } from './lib/constants';
 import { prisma } from './db';
 import type { AuthUser } from './lib/auth-middleware';
+import type { RequestHandler } from 'express';
 
 import authRoutes from './routes/auth';
 import usersRoutes from './routes/users';
@@ -19,21 +21,42 @@ import messagesRoutes from './routes/messages';
 import notificationsRoutes from './routes/notifications';
 import dashboardRoutes from './routes/dashboard';
 
+/**
+ * Security headers (S6), built per-nodeEnv so tests can exercise both modes:
+ *  - X-Content-Type-Options: nosniff — no MIME sniffing on API/SPA responses.
+ *  - X-Frame-Options: DENY — the app is never legitimately framed (clickjacking).
+ *  - Referrer-Policy: strict-origin-when-cross-origin — no full URLs leaked cross-origin.
+ *  - HSTS ONLY in production — dev/demo run on plain http://localhost where forcing
+ *    HTTPS would break the browser session. max-age 1 year + includeSubDomains is the
+ *    baseline recommendation for an HTTPS-only deployment.
+ * CSP is deliberately NOT set yet: a strict policy needs a full audit of every SPA
+ * asset (bundled/inline styles+scripts) first; shipping a half-tested CSP that breaks
+ * the UI is worse than shipping none (documented as a remaining limitation).
+ */
+export function createSecurityHeadersMiddleware(nodeEnv: string): RequestHandler {
+  return (_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (nodeEnv === 'production') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+    next();
+  };
+}
+
 export function createApp(): express.Express {
   const app = express();
 
   app.disable('x-powered-by');
+  // When TRUST_PROXY is enabled we sit behind exactly ONE trusted reverse-proxy hop, so
+  // Express derives req.ip from X-Forwarded-For. Without it (default) proxy headers are
+  // ignored — a spoofed X-Forwarded-For cannot dodge the login rate limiter.
+  app.set('trust proxy', env.trustProxy ? 1 : false);
   app.use(express.json({ limit: '1mb' }));
+  app.use(createSecurityHeadersMiddleware(env.nodeEnv));
 
-  app.use(
-    cookieSession({
-      name: 'sdc_session',
-      keys: [env.sessionSecret],
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      sameSite: 'lax',
-      httpOnly: true,
-    })
-  );
+  app.use(cookieSession(buildSessionOptions(env.nodeEnv, env.sessionSecret)));
 
   // Load the session user (if any) onto req.user.
   app.use((req, _res, next) => {
@@ -86,6 +109,13 @@ export function createApp(): express.Express {
     res.sendFile(path.join(clientDist, 'index.html'), (err) => {
       if (err) res.status(404).json({ error: 'Client build not found — run the client build first' });
     });
+  });
+
+  // Anything that fell through (unknown /api/* paths, stray methods) gets a JSON 404
+  // (S7) — the SPA catch-all above next()s on /api + /socket.io, and this must sit
+  // before the error middleware so it, not Express's default HTML page, answers.
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'Not found' });
   });
 
   app.use(errorMiddleware);
