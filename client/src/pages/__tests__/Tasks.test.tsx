@@ -2,13 +2,21 @@
 // absence for CORE_MEMBER and while authentication is still resolving, and the
 // contextual Delete action (own-department tasks only, confirmation required,
 // single request, success + failure toasts, list refresh).
-import { describe, it, expect } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+// Phase 4 additions: realtime task:deleted removal from the list, and the
+// error → Retry → recovery loop (T7). The socket.io-client mock keeps the
+// suite hermetic (no real connections from jsdom).
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, fireEvent, screen } from '@testing-library/react';
 import Tasks from '../Tasks';
+import * as socketIoClient from 'socket.io-client';
+import { currentFakeSocket, type SocketIOMock } from '../../test/fakeSocket';
+import { closeSocket } from '../../socket';
 import {
   apiRoutes, renderPage, stubFetch, taskCard,
   leadUser, coleadUser, memberUser, designLeadUser, designDept,
 } from '../../test/harness';
+
+vi.mock('socket.io-client', async () => (await import('../../test/fakeSocket')).createSocketIOMock());
 
 const techTask = taskCard(); // tech-department task created by the tech lead
 const designTask = taskCard({
@@ -144,5 +152,73 @@ describe('Tasks page — contextual Delete action', () => {
     // the failed request fired exactly once and the listing still shows the task
     expect(calls.filter((c) => c.method === 'DELETE')).toHaveLength(1);
     expect(await screen.findByText(techTask.title)).toBeInTheDocument();
+  });
+});
+
+describe('Tasks page — realtime task:deleted (T4)', () => {
+  beforeEach(() => {
+    (socketIoClient as unknown as SocketIOMock).sockets.length = 0;
+    closeSocket();
+  });
+
+  it('removes the deleted task card from the current list without a refetch', async () => {
+    stubFetch(taskRoutes(leadUser));
+    const view = renderPage(<Tasks />);
+    await screen.findByText(techTask.title);
+    expect(screen.getByText(designTask.title)).toBeInTheDocument();
+    const sock = currentFakeSocket(socketIoClient);
+    expect(sock.listenerCount('task:deleted')).toBe(1);
+
+    act(() => { sock.serverEmit('task:deleted', { taskId: techTask.id }); });
+
+    expect(screen.queryByText(techTask.title)).not.toBeInTheDocument();
+    expect(screen.getByText(designTask.title)).toBeInTheDocument();
+    expect(screen.getByText('1 task')).toBeInTheDocument();
+
+    // listener hygiene: unmount removes the registration
+    view.unmount();
+    expect(sock.listenerCount('task:deleted')).toBe(0);
+  });
+
+  it('ignores deletions of tasks that are not in the list', async () => {
+    stubFetch(taskRoutes(leadUser));
+    renderPage(<Tasks />);
+    await screen.findByText(techTask.title);
+    const sock = currentFakeSocket(socketIoClient);
+
+    act(() => { sock.serverEmit('task:deleted', { taskId: 't-not-here' }); });
+
+    expect(screen.getByText(techTask.title)).toBeInTheDocument();
+    expect(screen.getByText(designTask.title)).toBeInTheDocument();
+  });
+});
+
+describe('Tasks page — API failure and retry (T7)', () => {
+  beforeEach(() => {
+    (socketIoClient as unknown as SocketIOMock).sockets.length = 0;
+    closeSocket();
+  });
+
+  it('shows the error state, then recovers via Retry once the API succeeds again', async () => {
+    let failing = true;
+    stubFetch(apiRoutes(leadUser, {
+      'GET /api/tasks': () => (failing
+        ? { __status: 500, error: 'database exploded' }
+        : { tasks: [techTask, designTask] }),
+    }));
+    renderPage(<Tasks />);
+
+    // failure state is visible with the server's message and a Retry action
+    expect(await screen.findByText('Could not load tasks')).toBeInTheDocument();
+    expect(screen.getByText('database exploded')).toBeInTheDocument();
+    expect(screen.queryByText(techTask.title)).not.toBeInTheDocument();
+
+    // the API recovers; Retry pulls the now-successful response
+    failing = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    expect(await screen.findByText(techTask.title)).toBeInTheDocument();
+    expect(screen.getByText(designTask.title)).toBeInTheDocument();
+    expect(screen.queryByText('Could not load tasks')).not.toBeInTheDocument();
   });
 });

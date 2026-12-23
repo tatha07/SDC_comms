@@ -239,4 +239,28 @@ describe('subtask creation + review rules', () => {
     const res7 = await lead.delete(`/api/subtasks/${res6.body.subtask.id}`);
     expect(res7.status).toBe(204);
   });
+
+  it('two CONCURRENT accepts: exactly one 2xx, one 409, one activity row (conditional update)', async () => {
+    const res0 = await lead.post('/api/tasks').send({
+      title: 'Race to accept',
+      departmentId: techDeptId,
+      assigneeIds: [member2Id],
+      coordinatorId: member2Id,
+    });
+    const id = res0.body.task.id;
+    const res1 = await member2.post(`/api/tasks/${id}/subtasks`).send({ title: 'Contested', assigneeId: member2Id });
+    expect(res1.status).toBe(200);
+    const subId = res1.body.subtask.id;
+    const res2 = await member2.post(`/api/subtasks/${subId}/submit`);
+    expect(res2.status).toBe(200);
+
+    const [a, b] = await Promise.all([
+      lead.post(`/api/subtasks/${subId}/accept`),
+      member2.post(`/api/subtasks/${subId}/accept`),
+    ]);
+    const statuses = [a.status, b.status].sort();
+    expect(statuses).toEqual([200, 409]);
+    expect(await prisma.subtask.findUniqueOrThrow({ where: { id: subId } })).toMatchObject({ status: 'ACCEPTED' });
+    expect(await prisma.taskActivity.count({ where: { taskId: id, type: 'SUBTASK_ACCEPTED' } })).toBe(1);
+  });
 });

@@ -105,4 +105,45 @@ describe('deadline scanner', () => {
     expect(await prisma.notification.count({ where: { userId: id('member2@test.dev'), type: 'DEADLINE_APPROACHING' } })).toBe(0);
     expect(await prisma.notification.count({ where: { type: 'DEADLINE_APPROACHING' } })).toBe(4);
   });
+
+  it('stamps every reminder with a unique per-user+task dedupeKey; other types keep NULL', async () => {
+    const reminders = await prisma.notification.findMany({ where: { type: 'DEADLINE_APPROACHING' } });
+    expect(reminders.length).toBeGreaterThanOrEqual(4);
+    for (const n of reminders) {
+      expect(n.dedupeKey).toBe(`${n.userId}:DEADLINE_APPROACHING:${n.taskId}`);
+    }
+    const keys = reminders.map((n) => n.dedupeKey);
+    expect(new Set(keys).size).toBe(keys.length); // globally unique — enforced by the DB
+
+    // every other notification type is exempt (nullable unique → multiple NULLs allowed)
+    const others = await prisma.notification.findMany({ where: { type: { not: 'DEADLINE_APPROACHING' } } });
+    for (const n of others) expect(n.dedupeKey).toBeNull();
+  });
+
+  it('OVERLAPPING scans cannot duplicate reminders (dedupeKey unique index is the guard)', async () => {
+    const before = await prisma.notification.count({ where: { type: 'DEADLINE_APPROACHING' } });
+    // simulate two workers scanning the same window at the same time
+    const [a, b] = await Promise.all([scanDeadlines(), scanDeadlines()]);
+    expect(a + b).toBe(0); // nothing new — every user+task already reminded
+    const after = await prisma.notification.count({ where: { type: 'DEADLINE_APPROACHING' } });
+    expect(after).toBe(before);
+
+    // a brand-new in-window task still gets exactly one reminder per recipient under overlap
+    const fresh = await prisma.task.create({
+      data: {
+        title: 'Fresh deadline',
+        description: '',
+        departmentId: technicalId,
+        createdById: id('lead@test.dev'),
+        status: 'IN_PROGRESS',
+        deadline: new Date(Date.now() + 6 * 60 * 60 * 1000),
+      },
+    });
+    await prisma.taskAssignment.create({ data: { taskId: fresh.id, userId: id('member1@test.dev') } });
+    const [c, d] = await Promise.all([scanDeadlines(), scanDeadlines()]);
+    expect(c + d).toBe(2); // lead (creator) + member1 (assignee) — created exactly once
+    expect(
+      await prisma.notification.count({ where: { taskId: fresh.id, type: 'DEADLINE_APPROACHING' } }),
+    ).toBe(2);
+  });
 });

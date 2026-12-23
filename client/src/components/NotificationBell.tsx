@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
-import { NotificationDTO } from '../types';
+import { NotificationDTO, asNotificationDTO } from '../types';
 import { Icons } from './icons';
 import { relTime } from '../utils';
 import { getSocket } from '../socket';
@@ -13,22 +13,41 @@ export default function NotificationBell() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const wrapRef = useRef<HTMLDivElement>(null);
+  // Fetch generation: only the latest in-flight list load may commit state, so
+  // a slower earlier response (initial load vs. socket-triggered vs. poll)
+  // can never resolve late and clobber newer data or read/unread state.
+  const fetchGen = useRef(0);
+
+  const load = useCallback(() => {
+    const gen = ++fetchGen.current;
+    api.get<{ notifications: NotificationDTO[] }>('/api/notifications')
+      .then((d) => {
+        if (fetchGen.current !== gen) return;
+        // Replace with the fresh server list, deduped by id defensively.
+        setNotifications(d.notifications.filter((n, i, arr) => arr.findIndex((x) => x.id === n.id) === i));
+      })
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!user) return;
-    api.get<{ notifications: NotificationDTO[] }>('/api/notifications')
-      .then((d) => setNotifications(d.notifications))
-      .catch(() => undefined);
+    load();
     const socket = getSocket();
-    const handler = () => {
-      api.get<{ notifications: NotificationDTO[] }>('/api/notifications')
-        .then((d) => setNotifications(d.notifications))
-        .catch(() => undefined);
+    const handler = (payload: unknown) => {
+      // Show the new notification immediately (deduped by id — events can be
+      // re-delivered after reconnects), then reconcile with a full refetch.
+      const n = asNotificationDTO(payload);
+      if (n) {
+        setNotifications((prev) => (prev.some((x) => x.id === n.id)
+          ? prev
+          : [n, ...prev]));
+      }
+      load();
     };
     socket.on('notification:new', handler);
     const poll = setInterval(handler, 30000);
     return () => { socket.off('notification:new', handler); clearInterval(poll); };
-  }, [user]);
+  }, [user, load]);
 
   useEffect(() => {
     const onDoc = (e: MouseEvent) => {
@@ -53,6 +72,10 @@ export default function NotificationBell() {
   const markAll = async () => {
     try {
       await api.post('/api/notifications/read-all');
+      // Invalidate any in-flight list load so a fetch that started BEFORE the
+      // server recorded the read-state cannot land afterwards and resurrect
+      // unread dots (stale read/unread state), then apply the local truth.
+      fetchGen.current += 1;
       setNotifications((list) => list.map((n) => ({ ...n, read: true })));
     } catch { /* ignore */ }
   };

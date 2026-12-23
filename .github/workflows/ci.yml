@@ -68,6 +68,90 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  postgres-integration:
+    name: PostgreSQL Integration Tests
+    runs-on: ubuntu-latest
+    env:
+      # Ephemeral per-run service container — these are throwaway credentials that never
+      # leave the runner. The suite itself is provider-agnostic (see server/vitest.config.ts).
+      DATABASE_URL: postgresql://sdc:sdc@localhost:5432/sdc_test?schema=public
+    defaults:
+      run:
+        working-directory: server
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: sdc
+          POSTGRES_PASSWORD: sdc
+          POSTGRES_DB: sdc_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sdc -d sdc_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - name: Generate Prisma clients (postgres + sqlite)
+        run: npm run generate:all
+      - name: Push the product schema to the PostgreSQL service
+        # generate:all already produced both clients; --skip-generate avoids a redundant
+        # regeneration. The schema is authored FOR postgres, so a clean apply here is the
+        # real-world migration path (same DDL `prisma db push` would run against staging).
+        run: npx prisma db push --schema prisma/schema.prisma --skip-generate
+      - name: Run the full server test suite against PostgreSQL
+        # test:pg = cross-env SDC_USE_SQLITE=0 vitest run — deliberately skips test:prepare
+        # (test:prepare force-resets the SQLite test.db and would point the suite at SQLite).
+        # DATABASE_URL comes from the job env; vitest.config.ts passes pre-set env through.
+        run: npm run test:pg
+
+  clean-install-setup:
+    name: Clean-Install Setup Verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+            client/package-lock.json
+      - name: "npm run setup:demo from a clean checkout (install-all → generate:all → SQLite push → seed)"
+        # This intentionally runs the DEVELOPER onboarding path (npm install, not npm ci)
+        # against the empty, gitignored state of a fresh clone: it proves the documented
+        # one-command demo setup works end-to-end — the exact P0 defects fixed in Phase 1
+        # (partial client generation, broken SQLite push/seed) can never silently regress.
+        run: |
+          npm run setup:demo
+          test -f server/prisma/demo.db
+          echo "setup:demo OK: installed both packages, generated both Prisma clients, pushed + seeded server/prisma/demo.db"
+      - name: "test:prepare alone must regenerate BOTH clients (no prior generate:all step)"
+        # A contributor running `npm --prefix server test` on a clean checkout has NOTHING
+        # generated yet (server/src/generated is gitignored) — test:prepare must be
+        # self-sufficient. Simulate that by wiping the clients setup:demo just generated.
+        run: |
+          rm -rf server/src/generated
+          npm --prefix server run test:prepare
+          node -e "
+            const main = require('./server/src/generated/client');
+            const test = require('./server/src/generated/client-test');
+            if (typeof main.PrismaClient !== 'function' || typeof test.PrismaClient !== 'function') {
+              console.error('test:prepare did not regenerate both Prisma clients');
+              process.exit(1);
+            }
+            console.log('test:prepare alone OK: postgres + sqlite clients both export PrismaClient');
+          "
+
   security-audit:
     name: Security Audit
     runs-on: ubuntu-latest

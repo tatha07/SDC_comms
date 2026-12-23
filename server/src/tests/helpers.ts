@@ -1,6 +1,14 @@
-// Shared test harness: boots the express app against the SQLite test database
-// (vitest config sets SDC_USE_SQLITE=1 + DATABASE_URL=file:./test.db; `npm run test`
-// regenerates + force-pushes the schema first).
+// Shared test harness: boots the express app against the configured test database.
+// Provider-agnostic by design (src/db.ts picks the client from SDC_USE_SQLITE):
+//   - default SQLite run: vitest.config.ts falls back to SDC_USE_SQLITE=1 +
+//     DATABASE_URL=file:./test.db, and `npm test` regenerates + force-pushes that
+//     schema first (test:prepare);
+//   - PostgreSQL run (CI postgres-integration job): `npm run test:pg` sets
+//     SDC_USE_SQLITE=0 and the workflow provides DATABASE_URL after `prisma db push`.
+// Everything below (resetDb ordering, seeding, login helper) goes through the Prisma
+// Client API only — no raw SQL, no provider-specific types — so both providers run the
+// exact same suite. resetDb deletes children before parents; with the batch
+// $transaction both SQLite and PostgreSQL enforce the same FK set.
 import { createApp } from '../app';
 import { prisma } from '../db';
 
@@ -8,7 +16,7 @@ export const app = createApp();
 
 export async function resetDb(): Promise<void> {
   const tables = [
-    'Notification', 'Message', 'TaskReadState', 'TaskActivity', 'SubtaskTag',
+    'TaskCreationKey', 'Notification', 'Message', 'TaskReadState', 'TaskActivity', 'SubtaskTag',
     'Subtask', 'TaskTag', 'TaskAssignment', 'Task', 'Milestone', 'Project',
     'Announcement', 'Tag', 'User', 'Department',
   ] as const;

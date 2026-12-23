@@ -5,7 +5,7 @@ import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
 import { NOTIFICATION_TYPES, ROLES } from '../lib/constants';
 import { isLeadTeam } from '../lib/auth-middleware';
-import { notifyMany } from '../services/notifications.service';
+import { createNotifications, emitNotificationRows } from '../services/notifications.service';
 import type { AuthUser } from '../lib/auth-middleware';
 
 const router = Router();
@@ -82,33 +82,36 @@ router.post('/', aw(async (req, res) => {
     if (!department) throw httpError(404, 'Department not found');
   }
 
-  const announcement = await prisma.announcement.create({
-    data: {
-      title: input.title,
-      body: input.body,
-      pinned: input.pinned ?? false,
-      authorId: user.id,
-      departmentId: input.departmentId,
-    },
-    include: {
-      author: { select: { id: true, name: true } },
-      department: { select: { id: true, name: true, slug: true } },
-    },
-  });
-  const row: AnnouncementRow = announcement;
-
   const audience = await prisma.user.findMany({
     where: input.departmentId ? { departmentId: input.departmentId } : undefined,
     select: { id: true },
   });
 
-  await notifyMany({
-    userIds: audience.map((u) => u.id),
-    type: NOTIFICATION_TYPES.ANNOUNCEMENT_PUBLISHED,
-    title: `Announcement: ${input.title}`,
-    body: input.body.slice(0, 100),
-    announcementId: row.id,
+  // Announcement + its notification rows commit atomically; socket emits run post-commit.
+  const { row, notificationRows } = await prisma.$transaction(async (tx) => {
+    const created = await tx.announcement.create({
+      data: {
+        title: input.title,
+        body: input.body,
+        pinned: input.pinned ?? false,
+        authorId: user.id,
+        departmentId: input.departmentId,
+      },
+      include: {
+        author: { select: { id: true, name: true } },
+        department: { select: { id: true, name: true, slug: true } },
+      },
+    });
+    const rows = await createNotifications(tx, {
+      userIds: audience.map((u) => u.id),
+      type: NOTIFICATION_TYPES.ANNOUNCEMENT_PUBLISHED,
+      title: `Announcement: ${input.title}`,
+      body: input.body.slice(0, 100),
+      announcementId: created.id,
+    });
+    return { row: created, notificationRows: rows };
   });
+  emitNotificationRows(notificationRows);
 
   res.json({ announcement: announcementDTO(row) });
 }));

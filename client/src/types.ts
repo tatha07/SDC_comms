@@ -123,3 +123,27 @@ export const SUBTASK_STATUS_LABEL: Record<SubtaskStatus, string> = {
 export function isLeadershipRole(role: Role): boolean {
   return role === 'LEAD' || role === 'CO_LEAD';
 }
+
+/**
+ * Defensive 'notification:new' payload extractor. The server emits the bare
+ * NotificationDTO (see server/src/services/notifications.service.ts); the
+ * wrapper shape is tolerated for forward-compat. Returns null for anything
+ * that is not recognizably a notification so callers can ignore junk events.
+ */
+export function asNotificationDTO(payload: unknown): NotificationDTO | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const p = payload as { notification?: unknown };
+  const candidate = (p.notification && typeof p.notification === 'object') ? p.notification : payload;
+  const n = candidate as Partial<NotificationDTO> & Record<string, unknown>;
+  if (typeof n.id !== 'string' || typeof n.title !== 'string') return null;
+  return {
+    id: n.id,
+    type: typeof n.type === 'string' ? n.type : '',
+    title: n.title,
+    body: typeof n.body === 'string' ? n.body : '',
+    taskId: typeof n.taskId === 'string' ? n.taskId : null,
+    announcementId: typeof n.announcementId === 'string' ? n.announcementId : null,
+    read: n.read === true,
+    createdAt: typeof n.createdAt === 'string' ? n.createdAt : new Date().toISOString(),
+  };
+}

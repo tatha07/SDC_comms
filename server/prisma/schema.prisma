@@ -50,6 +50,10 @@ model User {
   createdProjects  Project[]
   readStates       TaskReadState[]
   activityActor    TaskActivity[] @relation("ActivityActor")
+  taskCreationKeys TaskCreationKey[]
+
+  // department member lists (GET /users?departmentId=) + participant lookups
+  @@index([departmentId])
 }
 
 model Tag {
@@ -77,6 +81,9 @@ model Project {
   createdBy  User       @relation(fields: [createdById], references: [id])
   tasks      Task[]
   milestones Milestone[]
+
+  // project filter on GET /api/tasks?projectId= and dashboard department joins
+  @@index([departmentId])
 }
 
 model Milestone {
@@ -113,6 +120,20 @@ model Task {
   messages     Message[]
   activity     TaskActivity[]
   readStates   TaskReadState[]
+  creationKeys TaskCreationKey[]
+
+  // GET /api/tasks?departmentId= filter (also serves dashboard department stats)
+  @@index([departmentId])
+  // GET /api/tasks?status= filter + deadlineScanner status-not-COMPLETED scan
+  @@index([status])
+  // GET /api/tasks?projectId= filter
+  @@index([projectId])
+  // dashboard pendingApproval (createdById === user.id) + notification audiences
+  @@index([createdById])
+  // main list ordering (orderBy updatedAt desc)
+  @@index([updatedAt])
+  // deadlineScanner 48h range scan (deadline gte/lte)
+  @@index([deadline])
 }
 
 model TaskAssignment {
@@ -129,6 +150,8 @@ model TaskAssignment {
   user User @relation(fields: [userId], references: [id])
 
   @@unique([taskId, userId])
+  // mine=1 / assigneeId filters (taskId prefix is covered by @@unique([taskId, userId]))
+  @@index([userId])
 }
 
 model Subtask {
@@ -148,6 +171,11 @@ model Subtask {
   assignee User?        @relation("SubtaskAssignee", fields: [assigneeId], references: [id])
   creator  User         @relation("SubtaskCreator", fields: [createdById], references: [id])
   tags     SubtaskTag[]
+
+  // task detail subtask list + DELETE /tasks/:id cascade
+  @@index([taskId])
+  // member dashboard in-hand queue (assigneeId = user.id)
+  @@index([assigneeId])
 }
 
 model TaskTag {
@@ -158,6 +186,8 @@ model TaskTag {
   tag  Tag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
 
   @@id([taskId, tagId])
+  // GET /api/tasks?tagId= filter join (tagId side of the composite PK)
+  @@index([tagId])
 }
 
 model SubtaskTag {
@@ -182,6 +212,9 @@ model Message {
   author  User     @relation(fields: [authorId], references: [id])
   parent  Message? @relation("ReplyThread", fields: [parentId], references: [id])
   replies Message[] @relation("ReplyThread")
+
+  // discussion thread fetch (where taskId) + unread count
+  @@index([taskId])
 }
 
 model TaskReadState {
@@ -206,6 +239,9 @@ model TaskActivity {
 
   task   Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
   actor  User? @relation("ActivityActor", fields: [actorId], references: [id])
+
+  // activity feed (where taskId, newest first) + dashboard recent activity join
+  @@index([taskId])
 }
 
 model Announcement {
@@ -219,6 +255,9 @@ model Announcement {
 
   author     User        @relation(fields: [authorId], references: [id])
   department Department? @relation(fields: [departmentId], references: [id])
+
+  // GET /announcements (departmentId null-or-mine filter)
+  @@index([departmentId])
 }
 
 model Notification {
@@ -230,7 +269,32 @@ model Notification {
   taskId         String?
   announcementId String?
   read           Boolean  @default(false)
+  // Concurrency-safe dedupe for the deadline scanner: `userId:DEADLINE_APPROACHING:taskId`.
+  // NULL for every other notification type (nullable unique — multiple NULLs are allowed
+  // on both PostgreSQL and SQLite).
+  dedupeKey      String?  @unique
   createdAt      DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // notification list + unread badge (where userId [/ read])
+  @@index([userId, read])
+  // DELETE /tasks/:id notification purge (where taskId)
+  @@index([taskId])
+}
+
+// Idempotency-Key receipts for POST /api/tasks: (key, userId) maps to the originally
+// created task so a client retry (timeout + resend) replays the same task instead of
+// creating a duplicate. Rows are lazily garbage-collected after 24h.
+model TaskCreationKey {
+  id        String   @id @default(cuid())
+  key       String
+  userId    String
+  taskId    String
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@unique([key, userId])
 }

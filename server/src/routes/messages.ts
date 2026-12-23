@@ -5,9 +5,10 @@ import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
 import { userRef } from '../lib/serialize';
 import { getTaskParticipants, isTaskParticipant } from '../lib/participants';
-import { notifyMany } from '../services/notifications.service';
+import { createNotifications, emitNotificationRows } from '../services/notifications.service';
 import { pushToTask } from '../services/realtime.service';
 import { NOTIFICATION_TYPES, SOCKET_EVENTS } from '../lib/constants';
+import { parsePagination, paginationClauses } from '../services/tasks.service';
 import type { AuthUser } from '../lib/auth-middleware';
 
 // Mounted directly under /api (see app.ts) so these paths live next to /api/tasks.
@@ -60,14 +61,17 @@ async function requireParticipant(user: AuthUser, taskId: string): Promise<void>
 }
 
 // GET /tasks/:id/messages — the full discussion, oldest first (participants only).
+// Optional limit (1..200) / offset (>=0); absent → the whole thread (frontend unchanged).
 router.get('/tasks/:id/messages', aw(async (req, res) => {
   const user = requireUser(req);
   const taskId = req.params.id;
   await requireParticipant(user, taskId);
+  const { limit, offset } = parsePagination(req.query);
   const messages = await prisma.message.findMany({
     where: { taskId },
     include: { author: true },
     orderBy: { createdAt: 'asc' },
+    ...paginationClauses(limit, offset),
   });
   res.json({ messages: messages.map(messageDTO) });
 }));
@@ -79,17 +83,6 @@ router.post('/tasks/:id/messages', aw(async (req, res) => {
   const taskId = req.params.id;
   await requireParticipant(user, taskId);
   const input = createSchema.parse(req.body);
-
-  if (input.parentId != null) {
-    const parent = await prisma.message.findFirst({ where: { id: input.parentId, taskId } });
-    if (!parent) throw httpError(400, 'Parent message must belong to the same task');
-  }
-
-  const message = await prisma.message.create({
-    data: { taskId, authorId: user.id, body: input.body, parentId: input.parentId ?? null },
-    include: { author: true },
-  });
-  const dto = messageDTO(message);
 
   const task = await prisma.task.findUnique({
     where: { id: taskId },
@@ -103,26 +96,39 @@ router.post('/tasks/:id/messages', aw(async (req, res) => {
     select: { id: true, name: true },
   });
 
-  const mentioned = participants.filter((p) => p.id !== user.id && mentionsName(input.body, p.name));
-  if (mentioned.length > 0) {
-    await notifyMany({
-      userIds: mentioned.map((p) => p.id),
-      type: NOTIFICATION_TYPES.MENTION,
-      title: `${user.name} mentioned you in: ${taskTitle}`,
-      body: input.body.slice(0, 200),
-      taskId,
+  // Message + its notification rows commit atomically; socket emits run post-commit.
+  const { dto, notificationRows } = await prisma.$transaction(async (tx) => {
+    if (input.parentId != null) {
+      const parent = await tx.message.findFirst({ where: { id: input.parentId, taskId } });
+      if (!parent) throw httpError(400, 'Parent message must belong to the same task');
+    }
+    const message = await tx.message.create({
+      data: { taskId, authorId: user.id, body: input.body, parentId: input.parentId ?? null },
+      include: { author: true },
     });
-  } else {
-    await notifyMany({
-      userIds: participantIds,
-      excludeUserId: user.id,
-      type: NOTIFICATION_TYPES.DISCUSSION_MESSAGE,
-      title: `New message in: ${taskTitle}`,
-      body: input.body.slice(0, 200),
-      taskId,
-    });
-  }
+    const dto = messageDTO(message);
 
+    const mentioned = participants.filter((p) => p.id !== user.id && mentionsName(input.body, p.name));
+    const rows = mentioned.length > 0
+      ? await createNotifications(tx, {
+          userIds: mentioned.map((p) => p.id),
+          type: NOTIFICATION_TYPES.MENTION,
+          title: `${user.name} mentioned you in: ${taskTitle}`,
+          body: input.body.slice(0, 200),
+          taskId,
+        })
+      : await createNotifications(tx, {
+          userIds: participantIds,
+          excludeUserId: user.id,
+          type: NOTIFICATION_TYPES.DISCUSSION_MESSAGE,
+          title: `New message in: ${taskTitle}`,
+          body: input.body.slice(0, 200),
+          taskId,
+        });
+    return { dto, notificationRows: rows };
+  });
+
+  emitNotificationRows(notificationRows);
   pushToTask(taskId, SOCKET_EVENTS.TASK_MESSAGE_NEW, { message: dto });
   res.json({ message: dto });
 }));

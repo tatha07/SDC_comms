@@ -10,6 +10,13 @@ export type Role = (typeof ROLES)[keyof typeof ROLES];
 
 export const LEADERSHIP_ROLES: string[] = [ROLES.LEAD, ROLES.CO_LEAD];
 
+// Role values as they may appear in the DATABASE. Sessions (app.ts) normalize legacy
+// aliases via normalizeRole() before any in-memory check, but raw Prisma queries must
+// include the legacy values themselves — filtering on [LEAD, CO_LEAD] alone silently
+// excludes DEPT_LEAD/DEPT_CO_LEAD rows (e.g. task participants, socket room auth).
+export const LEAD_TEAM_ROLE_VALUES: string[] = [ROLES.LEAD, ROLES.CO_LEAD, 'DEPT_LEAD', 'DEPT_CO_LEAD'];
+export const CORE_MEMBER_ROLE_VALUES: string[] = [ROLES.CORE_MEMBER, 'MEMBER'];
+
 export function normalizeRole(role: string): string {
   switch (role) {
     case 'DEPT_LEAD':
@@ -52,6 +59,7 @@ export const SOCKET_EVENTS = {
   NOTIFICATION_NEW: 'notification:new',
   TASK_MESSAGE_NEW: 'task:message:new',
   TASK_UPDATE: 'task:update',
+  TASK_DELETED: 'task:deleted',
   TASK_JOIN: 'task:join',
   TASK_LEAVE: 'task:leave',
 } as const;

@@ -4,7 +4,7 @@ Every change to `main` passes through GitHub Actions. The short version is in `C
 
 ## CI — the quality gate (`.github/workflows/ci.yml`)
 
-CI runs on every pull request targeting `main` and on every push to `main`. It has six jobs — two package quality gates and four security checks. Five are required before merge; the sixth (Dependency Review) is fully configured but waits on a one-time repository setting (see its section below).
+CI runs on every pull request targeting `main` and on every push to `main`. It has eight jobs — two package quality gates (server, client), two end-to-end verification jobs (PostgreSQL integration tests, clean-install setup), and four security checks. Seven belong in the required-check set before merge (see Branch protection below); the eighth (Dependency Review) is fully configured but waits on a one-time repository setting (see its section below).
 
 ### Server Quality Gate
 
@@ -16,7 +16,7 @@ Runs in `server/` on Node 22, from a fresh clone (nothing from a contributor's m
 4. **Generation validation** — a `node -e` step requires both `src/generated/client` and `src/generated/client-test` to export `PrismaClient`; a half-generated tree fails the gate instead of failing later with confusing "cannot find module" errors.
 5. `npm run lint`
 6. `npm run typecheck`
-7. `npm test` — `test` runs `test:prepare` first, which derives the SQLite schema, generates the SQLite client variant, and pushes a throwaway `test.db`. No database service container is needed; the suite is fully self-contained.
+7. `npm test` — `test` runs `test:prepare` first, which generates BOTH Prisma clients (the gitignored PostgreSQL product client that `src/db.ts` imports unconditionally AND the SQLite variant), derives the SQLite schema from it, and force-pushes a throwaway `test.db`. No database service container is needed in this job; the suite is fully self-contained — the product provider itself is covered by the PostgreSQL Integration Tests job below.
 8. `npm run build`
 
 **Why `generate:all` runs first:** the generated Prisma clients live in `server/src/generated/` (`client` and `client-test`), which is gitignored — a fresh clone has none of them. `src/db.ts` statically imports **both** (the server picks the SQLite one when `SDC_USE_SQLITE=1`), so lint, typecheck, and build all fail with "cannot find module" errors on a fresh clone unless both are generated up front. Generating both makes every later step meaningful.
@@ -30,6 +30,36 @@ Runs in `client/` on Node 22:
 3. `npm run typecheck`
 4. `npm test` — vitest + React Testing Library component tests in `src/**/__tests__/` (jsdom). They pin the role-dependent UI: New Task visibility for LEAD/CO_LEAD, its absence for CORE_MEMBER and while auth resolves, department defaulting/locking on the create form, and the contextual Delete action (own-department tasks only, confirmation required, single request, toasts, list refresh).
 5. `npm run build`
+
+### PostgreSQL Integration Tests
+
+The product database is PostgreSQL, so the suite must prove itself against real PostgreSQL — not only the SQLite stand-in used by the Server Quality Gate. This job starts a `postgres:16-alpine` service container (ephemeral, per-run, health-checked with `pg_isready` before any step runs) and then, in `server/`:
+
+1. `npm ci`
+2. `npm run generate:all` — both Prisma clients (the suite's own setup test fails fast if either is missing).
+3. `npx prisma db push --schema prisma/schema.prisma --skip-generate` with `DATABASE_URL=postgresql://sdc:sdc@localhost:5432/sdc_test` — applies the product schema to the real provider. The schema is authored FOR PostgreSQL, so it must apply cleanly; this is the same DDL path a deployment uses.
+4. `npm run test:pg` — the SAME server vitest suite against PostgreSQL.
+
+**How the provider switch works:** `test:pg` is `cross-env SDC_USE_SQLITE=0 vitest run`. It deliberately skips `test:prepare` (which force-resets the SQLite `test.db` and would point the suite at SQLite). `server/vitest.config.ts` defaults the run to the SQLite test database and switches provider only when the runner explicitly sets `SDC_USE_SQLITE` to something other than `'1'` — in that mode the pre-set `DATABASE_URL` is passed through; in the default mode it is pinned to `file:./test.db` so a stray `DATABASE_URL` in the shell/runner can never hijack `npm test` (that hazard was observed locally). `src/db.ts` then picks the PostgreSQL product client whenever `SDC_USE_SQLITE !== '1'`. Nothing else changes: same tests, same helpers (`src/tests/helpers.ts` is Prisma-Client-API-only, no raw SQL), same expectations.
+
+To run it against your own PostgreSQL locally:
+
+```bash
+npm --prefix server run generate:all
+(cd server && DATABASE_URL="postgresql://user:pass@localhost:5432/sdc_test" npx prisma db push --schema prisma/schema.prisma --skip-generate)
+DATABASE_URL="postgresql://user:pass@localhost:5432/sdc_test" npm --prefix server run test:pg
+```
+
+The SQLite run stays the default for `npm test` — a local PostgreSQL is NOT required to contribute.
+
+### Clean-Install Setup Verification
+
+Spec requirement: "Clean-install setup is tested." From a bare checkout (nothing generated — `server/src/generated` is gitignored) this job runs the exact developer onboarding path:
+
+1. `npm run setup:demo` at the root — `install-all` (root + server + client), generate BOTH Prisma clients, push the SQLite demo schema, seed it; the job then asserts `server/prisma/demo.db` exists (Prisma resolves `file:./demo.db` relative to the schema directory). This is the end-to-end proof of the one-command demo setup: the Phase-1 P0 defects (partial client generation, broken SQLite push/seed) can never silently regress.
+2. It then deletes `server/src/generated` and runs `npm --prefix server run test:prepare` ALONE — asserting that BOTH `server/src/generated/client` and `server/src/generated/client-test` come back exporting `PrismaClient`. That proves a contributor's first `npm --prefix server test` on a fresh clone is self-sufficient: `test:prepare` generates everything, no prior `generate:all` step needed.
+
+This job intentionally exercises the DEVELOPER path (`npm install` through `install-all`, not `npm ci`): it verifies the documented onboarding flow itself. The quality-gate jobs keep using `npm ci` against the committed lockfiles only.
 
 ### Security Audit
 
@@ -55,6 +85,8 @@ Runs **only on pull requests** (that is when a diff of dependencies exists). It 
 >   -f 'required_status_checks[strict]=true' \
 >   -f 'required_status_checks[checks][]=Server Quality Gate' \
 >   -f 'required_status_checks[checks][]=Client Quality Gate' \
+>   -f 'required_status_checks[checks][]=PostgreSQL Integration Tests' \
+>   -f 'required_status_checks[checks][]=Clean-Install Setup Verification' \
 >   -f 'required_status_checks[checks][]=Security Audit' \
 >   -f 'required_status_checks[checks][]=CodeQL Security Analysis' \
 >   -f 'required_status_checks[checks][]=Secret Scanning' \
@@ -81,13 +113,13 @@ The check itself is fully configured (`fail-on-severity: high`, runtime scope by
 
 On merge to `main` (and via manual `workflow_dispatch`), CD runs a four-stage pipeline:
 
-1. **Verify release quality** — re-runs the full gate on `main` (server: install, schema validation, generation + validation, lint, typecheck, tests, build; client: install, lint, typecheck, component tests, build). Nothing is packaged from an unverified tree: every later stage `needs` this one.
+1. **Verify release quality** — re-runs the package gates on `main` (server: install, schema validation, generation + validation, lint, typecheck, tests, build; client: install, lint, typecheck, component tests, build). The CI-only jobs — PostgreSQL integration tests, clean-install setup verification, CodeQL, Dependency Review, history-wide secret scanning — run on the same commit via `ci.yml` (CI also fires on pushes to `main`), so CD does not duplicate them. Nothing is packaged from an unverified tree: every later stage `needs` this one.
 2. **Package release artifacts** — production builds of both packages, then `scripts/validate-artifacts.mjs write`:
    - structural validation (server `dist/index.js`/`app.js` + both generated clients present and non-trivial; client `index.html` present and referencing its hashed assets, which must exist on disk),
    - a **sha256 checksum of every file** in both build outputs,
    - `deploy/metadata.json` with build + dependency metadata (git SHA, timestamp, node/npm versions, lockfile dependency counts, file count, total size).
    - The artifact `sdc-workspace-dist` (both dist trees + metadata) is uploaded with `if-no-files-found: error`, 14-day retention.
-3. **Deployment readiness check** — downloads the artifact and re-validates it byte-for-byte against its own `metadata.json` checksums (this also proves the upload/download path didn't corrupt anything), then prints a READY summary.
+3. **Deployment readiness check** — downloads the artifact and re-validates it byte-for-byte against its own `metadata.json` checksums (this also proves the upload/download path didn't corrupt anything), then prints a summary that says exactly what happened: **release artifacts READY — deployment is MANUAL** (the pipeline builds and validates; it never deploys, and no hosting credential exists in this repository).
 4. **Post-deployment health check** — manual only: dispatch CD with a `base_url` input after deploying, and the job polls `<base_url>/api/health` until it returns `{ ok: true }` (10 tries, 2 s apart) using `scripts/health-check.mjs`.
 
 ### Deployment is a documented manual handoff
@@ -112,7 +144,7 @@ A failed gate anywhere above means **no release-ready artifact**: the package jo
 These rules are what make the gates mandatory rather than advisory:
 
 - **Pull requests only** — no direct pushes to `main`, ever.
-- **Required status checks** (exact names): `Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis`, `Secret Scanning`. A PR is not mergeable until all are green. (`Dependency Review` is fully configured but waits on the one-time dependency-graph enablement above — add it to the required set as soon as that is done.)
+- **Required status checks** (exact names): `Server Quality Gate`, `Client Quality Gate`, `PostgreSQL Integration Tests`, `Clean-Install Setup Verification`, `Security Audit`, `CodeQL Security Analysis`, `Secret Scanning`. A PR is not mergeable until all are green. (`Dependency Review` is fully configured but waits on the one-time dependency-graph enablement above — add it to the required set as soon as that is done.)
 - **Strict up-to-date branches** — your branch must be current with `main` before merging. If `main` moved under you, run `git fetch origin && git rebase origin/main` (or merge `origin/main`), fix anything that broke, and push again; CI reruns on the new head.
 - **Enforced for admins** — admins get no bypass.
 - **Force pushes disallowed** — history on `main` cannot be rewritten.
@@ -126,6 +158,8 @@ Open the PR → **Checks** tab (or the failed run under the Actions tab). Each g
 - **`npm run typecheck` failed** — plain `tsc` errors with file and line. Fastest to read; usually a real bug or a stale type.
 - **`npm test` failed** — vitest prints the failing test name and assertion diff. Reproduce with `npm --prefix server run test` / `npm --prefix client run test`; the server suite prepares its own throwaway SQLite database, so your local dev database is untouched.
 - **`npm run build` failed** — build output; rare when typecheck already passed, usually a build-specific config issue.
+- **PostgreSQL Integration Tests failed** — the suite passed on SQLite but failed against the real provider (container/connection issue, or genuinely provider-specific behavior). Reproduce locally: `DATABASE_URL="postgresql://…" npm --prefix server run test:pg` — the failing test name prints exactly like the SQLite run.
+- **Clean-Install Setup Verification failed** — the documented one-command setup broke on a clean checkout. Reproduce exactly: fresh clone → `npm run setup:demo` → `rm -rf server/src/generated` → `npm --prefix server run test:prepare`. Do not "fix" it by adding preparatory steps to the job — the point is that zero extra steps are needed.
 - **Security Audit failed** — a high/critical advisory in the **runtime** tree of a lockfile. Read the advisory link in the log; upgrade the affected dependency deliberately (lockfile + any code changes through a PR) and re-run the suite — do not blanket-run `npm audit fix --force`. Full-tree advisories in dev tooling appear in the informational step and do not block the gate.
 - **CodeQL failed** — a security query flagged real code. Open the finding under **Security → Code scanning alerts**; fix the code path (not the query).
 - **Dependency Review failed** — the PR introduced a dependency version with a high/critical vulnerability. Pick a non-vulnerable version of that dependency in the PR.
@@ -140,7 +174,7 @@ npm run verify   # lint + typecheck + BOTH test suites + build (server & client)
 npm run audit    # runtime dependency audit (high/critical fail) for both packages
 ```
 
-Green `verify` + `audit` before pushing means the gates should pass too. Individual pieces are also available at the root: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or target one package with `npm --prefix server run …` / `npm --prefix client run …`. CodeQL, Dependency Review and history-wide secret scanning only run in CI (they need GitHub infrastructure) — keep secrets out of the tree and they will never be the thing that goes red.
+Green `verify` + `audit` before pushing means the gates should pass too. Individual pieces are also available at the root: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`, or target one package with `npm --prefix server run …` / `npm --prefix client run …`. The PostgreSQL integration run is `DATABASE_URL="postgresql://…" npm --prefix server run test:pg` (see its section above; it needs a reachable PostgreSQL and is otherwise run by CI). CodeQL, Dependency Review and history-wide secret scanning only run in CI (they need GitHub infrastructure) — keep secrets out of the tree and they will never be the thing that goes red.
 
 ## If a red PR must be blocked
 

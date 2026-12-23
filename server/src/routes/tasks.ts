@@ -3,10 +3,11 @@ import { z } from 'zod';
 import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
 import { isLeadership, canOperateInDepartment } from '../lib/auth-middleware';
-import { NOTIFICATION_TYPES, TASK_STATUSES } from '../lib/constants';
+import { NOTIFICATION_TYPES, SOCKET_EVENTS, TASK_STATUSES } from '../lib/constants';
 import { taskCardDTO } from '../lib/serialize';
-import { notifyMany } from '../services/notifications.service';
+import { createNotifications, emitNotificationRows } from '../services/notifications.service';
 import { sendTaskAssignmentEmails } from '../services/email.service';
+import { pushToTask, pushToAll } from '../services/realtime.service';
 import {
   requireUser,
   isoDateSchema,
@@ -15,6 +16,7 @@ import {
   serializeSubtask,
   logActivity,
   emitTaskUpdate,
+  emitTaskUpdateById,
   maybeMarkInProgress,
   autoReviewIfAllSubmitted,
   requireTaskCreator,
@@ -23,7 +25,11 @@ import {
   activeAssigneeIds,
   findAssignment,
   TASK_INCLUDE,
+  isUniqueConstraintError,
+  parsePagination,
+  paginationClauses,
 } from '../services/tasks.service';
+import type { Notification as NotificationRow } from '../generated/client';
 
 const router = Router();
 
@@ -48,14 +54,24 @@ const createTaskSchema = z.object({
     .optional(),
 });
 
+// Optional Idempotency-Key for POST /api/tasks: any non-empty string up to 200 chars
+// (clients typically send a uuid/v4). Absent → behavior identical to before.
+const idempotencyKeySchema = z
+  .string()
+  .min(1, 'Idempotency-Key must be a non-empty string')
+  .max(200, 'Idempotency-Key is too long (200 characters max)');
+const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
+
 // GET / — club-wide list with filters (departmentId, status, tagId, q, assigneeId,
 // mine=1, projectId), newest-updated first. Any authenticated user may read.
+// Optional limit (1..200) / offset (>=0); absent → the full list (frontend unchanged).
 router.get('/', aw(async (req, res) => {
   const user = requireUser(req);
   const { departmentId, status, tagId, q, assigneeId, mine, projectId } = req.query as Record<
     string,
     string | undefined
   >;
+  const { limit, offset } = parsePagination(req.query);
   const where: Record<string, unknown> = {};
   if (departmentId) where.departmentId = departmentId;
   if (status) {
@@ -67,12 +83,19 @@ router.get('/', aw(async (req, res) => {
   if (mine === '1') where.assignments = { some: { userId: user.id, status: { not: 'REJECTED' } } };
   else if (assigneeId) where.assignments = { some: { userId: assigneeId } };
   if (projectId) where.projectId = projectId;
-  const tasks = await prisma.task.findMany({ where, include: TASK_INCLUDE, orderBy: { updatedAt: 'desc' } });
+  const tasks = await prisma.task.findMany({
+    where,
+    include: TASK_INCLUDE,
+    orderBy: { updatedAt: 'desc' },
+    ...paginationClauses(limit, offset),
+  });
   res.json({ tasks: tasks.map((t) => taskCardDTO(t)) });
 }));
 
-// POST / — create + assign (leadership, dept-scoped). Notifies and EMAILS each
-// assignee; email happens ONLY here and on POST /:id/assignees.
+// POST / — create + assign (leadership, dept-scoped). Task + assignments + tags +
+// subtasks + CREATED activity + TASK_ASSIGNED notifications are written in ONE
+// transaction; socket emits and emails run strictly AFTER commit and can never fail
+// the request. Optional Idempotency-Key header replays the original task on retry.
 router.post('/', aw(async (req, res) => {
   const user = requireUser(req);
   if (!isLeadership(user)) throw httpError(403, 'Only leadership can create and assign tasks');
@@ -82,6 +105,25 @@ router.post('/', aw(async (req, res) => {
   }
   const department = await prisma.department.findUnique({ where: { id: input.departmentId } });
   if (!department) throw httpError(404, 'Department not found');
+
+  const rawKey = req.get('Idempotency-Key');
+  let idempotencyKey: string | undefined;
+  if (rawKey !== undefined) {
+    idempotencyKey = idempotencyKeySchema.parse(rawKey);
+    // Replay: this exact key already created a task for this user — return the original.
+    const existing = await prisma.taskCreationKey.findUnique({
+      where: { key_userId: { key: idempotencyKey, userId: user.id } },
+      include: { task: { include: TASK_INCLUDE } },
+    });
+    if (existing) {
+      res.json({ task: serializeDetail(existing.task, user.id) });
+      return;
+    }
+    // Lazy cleanup of stale receipts (older than 24h) — opportunistic, not on the tx path.
+    await prisma.taskCreationKey.deleteMany({
+      where: { createdAt: { lt: new Date(Date.now() - IDEMPOTENCY_KEY_TTL_MS) } },
+    });
+  }
 
   const assigneeIds = [...new Set(input.assigneeIds)];
   const assignees = await prisma.user.findMany({ where: { id: { in: assigneeIds } } });
@@ -97,10 +139,6 @@ router.post('/', aw(async (req, res) => {
     }
   }
   const tagIds = input.tagIds ? [...new Set(input.tagIds)] : [];
-  if (tagIds.length > 0) {
-    const tags = await prisma.tag.findMany({ where: { id: { in: tagIds } } });
-    if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
-  }
   let projectId: string | null = null;
   if (input.projectId) {
     const project = await prisma.project.findUnique({ where: { id: input.projectId } });
@@ -111,62 +149,109 @@ router.post('/', aw(async (req, res) => {
     projectId = project.id;
   }
 
-  const task = await prisma.task.create({
-    data: {
-      title: input.title,
-      description: input.description,
-      departmentId: input.departmentId,
-      createdById: user.id,
-      coordinatorId: input.coordinatorId ?? null,
-      deadline: input.deadline ?? null,
-      projectId,
-      status: 'ASSIGNED',
-      assignments: { create: assigneeIds.map((userId) => ({ userId, status: 'ACTIVE' })) },
-      ...(tagIds.length > 0 ? { tags: { create: tagIds.map((tagId) => ({ tagId })) } } : {}),
-      ...(input.subtasks && input.subtasks.length > 0
-        ? {
-            subtasks: {
-              create: input.subtasks.map((st) => ({
-                title: st.title,
-                description: st.description ?? '',
-                assigneeId: st.assigneeId ?? null,
-                createdById: user.id,
-                deadline: st.deadline ?? null,
-              })),
-            },
-          }
-        : {}),
-    },
-  });
-
   const nameById = new Map<string, string>(
     assignees.map((a: { id: string; name: string }) => [a.id, a.name] as [string, string]),
   );
-  await logActivity(
-    task.id,
-    user.id,
-    'CREATED',
-    `Task created and assigned to ${assigneeIds.map((id) => nameById.get(id)).join(', ')}`,
-  );
 
-  await notifyMany({
-    userIds: assigneeIds,
-    type: NOTIFICATION_TYPES.TASK_ASSIGNED,
-    title: `New task assigned: ${task.title}`,
-    body: input.description,
-    taskId: task.id,
-    excludeUserId: user.id,
-  });
-  await sendTaskAssignmentEmails(assigneeIds, {
-    taskTitle: task.title,
-    taskDescription: input.description,
-    departmentName: department.name,
-    deadline: input.deadline ?? null,
-    taskId: task.id,
-    creatorName: user.name,
-  });
+  let taskId: string;
+  let notificationRows: NotificationRow[];
+  try {
+    const created = await prisma.$transaction(async (tx) => {
+      const task = await tx.task.create({
+        data: {
+          title: input.title,
+          description: input.description,
+          departmentId: input.departmentId,
+          createdById: user.id,
+          coordinatorId: input.coordinatorId ?? null,
+          deadline: input.deadline ?? null,
+          projectId,
+          status: 'ASSIGNED',
+          assignments: { create: assigneeIds.map((userId) => ({ userId, status: 'ACTIVE' })) },
+          ...(input.subtasks && input.subtasks.length > 0
+            ? {
+                subtasks: {
+                  create: input.subtasks.map((st) => ({
+                    title: st.title,
+                    description: st.description ?? '',
+                    assigneeId: st.assigneeId ?? null,
+                    createdById: user.id,
+                    deadline: st.deadline ?? null,
+                  })),
+                },
+              }
+            : {}),
+        },
+      });
 
-  const full = await getTaskOr404(task.id);
+      // Tag existence is re-verified INSIDE the transaction (also closes the
+      // tag-deleted-between-check-and-write race) — a failure here rolls back the
+      // whole creation: no orphan task/assignment/activity/notification rows.
+      if (tagIds.length > 0) {
+        const tags = await tx.tag.findMany({ where: { id: { in: tagIds } }, select: { id: true } });
+        if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
+        await tx.taskTag.createMany({ data: tagIds.map((tagId) => ({ taskId: task.id, tagId })) });
+      }
+
+      await logActivity(
+        tx,
+        task.id,
+        user.id,
+        'CREATED',
+        `Task created and assigned to ${assigneeIds.map((id) => nameById.get(id)).join(', ')}`,
+      );
+
+      const rows = await createNotifications(tx, {
+        userIds: assigneeIds,
+        type: NOTIFICATION_TYPES.TASK_ASSIGNED,
+        title: `New task assigned: ${task.title}`,
+        body: input.description,
+        taskId: task.id,
+        excludeUserId: user.id,
+      });
+
+      // Idempotency receipt LAST: on a (key, userId) race the unique constraint aborts
+      // the whole transaction, including the duplicate task.
+      if (idempotencyKey) {
+        await tx.taskCreationKey.create({ data: { key: idempotencyKey, userId: user.id, taskId: task.id } });
+      }
+
+      return { taskId: task.id, rows };
+    });
+    taskId = created.taskId;
+    notificationRows = created.rows;
+  } catch (err) {
+    // Two concurrent creates with the same key: the loser hits P2002 on the receipt,
+    // rolls back, and replays the winner's original task.
+    if (idempotencyKey && isUniqueConstraintError(err)) {
+      const existing = await prisma.taskCreationKey.findUnique({
+        where: { key_userId: { key: idempotencyKey, userId: user.id } },
+        include: { task: { include: TASK_INCLUDE } },
+      });
+      if (existing) {
+        res.json({ task: serializeDetail(existing.task, user.id) });
+        return;
+      }
+    }
+    throw err;
+  }
+
+  // ---- post-commit side effects: never fail the committed request ----
+  emitNotificationRows(notificationRows);
+  try {
+    await sendTaskAssignmentEmails(assigneeIds, {
+      taskTitle: input.title,
+      taskDescription: input.description,
+      departmentName: department.name,
+      deadline: input.deadline ?? null,
+      taskId,
+      creatorName: user.name,
+    });
+  } catch (err) {
+    console.error('[email] task assignment email dispatch failed', err);
+  }
+
+  const full = await getTaskOr404(taskId);
   res.json({ task: serializeDetail(full, user.id) });
 }));
 
@@ -187,30 +272,28 @@ const patchTaskSchema = z.object({
 });
 
 // PATCH /:id — creator only. tagIds replaces the whole set; deadline may be null.
+// The department is IMMUTABLE after creation: moving a task would strand its
+// assignees/coordinator/subtasks/project in the old department (cross-department data
+// corruption). Sending the SAME departmentId is a tolerated no-op.
 router.patch('/:id', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
   requireTaskCreator(task, user.id);
   const input = patchTaskSchema.parse(req.body);
 
+  if (input.departmentId !== undefined && input.departmentId !== task.departmentId) {
+    throw httpError(400, 'Task department cannot be changed after creation');
+  }
+
   const data: Record<string, unknown> = {};
   if (input.title !== undefined) data.title = input.title;
   if (input.description !== undefined) data.description = input.description;
   if (input.deadline !== undefined) data.deadline = input.deadline; // null clears the deadline
-  if (input.departmentId !== undefined && input.departmentId !== task.departmentId) {
-    if (!canOperateInDepartment(user, input.departmentId)) {
-      throw httpError(403, 'You can only move tasks to a department you can operate in');
-    }
-    const department = await prisma.department.findUnique({ where: { id: input.departmentId } });
-    if (!department) throw httpError(404, 'Department not found');
-    data.departmentId = input.departmentId;
-  }
   if (input.projectId !== undefined && input.projectId !== task.projectId) {
-    const targetDept = (data.departmentId as string) ?? task.departmentId;
     if (input.projectId !== null) {
       const project = await prisma.project.findUnique({ where: { id: input.projectId } });
       if (!project) throw httpError(404, 'Project not found');
-      if (project.departmentId !== targetDept) {
+      if (project.departmentId !== task.departmentId) {
         throw httpError(400, 'The project belongs to a different department');
       }
     }
@@ -220,21 +303,24 @@ router.patch('/:id', aw(async (req, res) => {
   let tagIds: string[] | null = null;
   if (input.tagIds !== undefined) {
     tagIds = [...new Set(input.tagIds)];
-    const tags = await prisma.tag.findMany({ where: { id: { in: tagIds } } });
-    if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
   }
 
   const changed = Object.keys(data).length > 0 || tagIds !== null;
   if (changed) {
-    if (Object.keys(data).length === 0) data.updatedAt = new Date(); // tag-only edit still refreshes ordering
-    await prisma.task.update({ where: { id: task.id }, data });
-    if (tagIds !== null) {
-      await prisma.taskTag.deleteMany({ where: { taskId: task.id } });
-      if (tagIds.length > 0) {
-        await prisma.taskTag.createMany({ data: tagIds.map((tagId) => ({ taskId: task.id, tagId })) });
+    await prisma.$transaction(async (tx) => {
+      if (Object.keys(data).length === 0) data.updatedAt = new Date(); // tag-only edit still refreshes ordering
+      await tx.task.update({ where: { id: task.id }, data });
+      if (tagIds !== null) {
+        await tx.taskTag.deleteMany({ where: { taskId: task.id } });
+        if (tagIds.length > 0) {
+          // existence re-checked inside the tx (tag-deletion race)
+          const tags = await tx.tag.findMany({ where: { id: { in: tagIds } }, select: { id: true } });
+          if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
+          await tx.taskTag.createMany({ data: tagIds.map((tagId) => ({ taskId: task.id, tagId })) });
+        }
       }
-    }
-    await logActivity(task.id, user.id, 'UPDATED', 'Task details updated');
+      await logActivity(tx, task.id, user.id, 'UPDATED', 'Task details updated');
+    });
   }
 
   const fresh = await getTaskOr404(task.id);
@@ -243,14 +329,22 @@ router.patch('/:id', aw(async (req, res) => {
 }));
 
 // DELETE /:id — the original assigner OR a LEAD/CO_LEAD of the task's department.
-// Prisma cascades subtasks, assignments, tags, messages; linked notifications are
-// purged first. Decision: no new notification is sent on delete.
+// Notification purge + task delete happen in ONE transaction; AFTER commit the
+// `task:deleted` event tells every open detail view the task is gone (no stale UI).
+// Decision: no new notification is sent on delete.
 router.delete('/:id', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
   requireTaskCreatorOrDeptLead(task, user);
-  await prisma.notification.deleteMany({ where: { taskId: task.id } });
-  await prisma.task.delete({ where: { id: task.id } });
+  await prisma.$transaction([
+    prisma.notification.deleteMany({ where: { taskId: task.id } }),
+    prisma.task.delete({ where: { id: task.id } }),
+  ]);
+  pushToTask(task.id, SOCKET_EVENTS.TASK_DELETED, { taskId: task.id });
+  // ALSO broadcast club-wide: the task LIST is readable by every authenticated user,
+  // so {taskId} leaks nothing private and open list views remove the row instantly
+  // (the room emit above only reaches the already-open detail page).
+  pushToAll(SOCKET_EVENTS.TASK_DELETED, { taskId: task.id });
   res.status(204).end();
 }));
 
@@ -259,6 +353,8 @@ const addAssigneesSchema = z.object({
 });
 
 // POST /:id/assignees — creator only. New assignees get in-app notification + email.
+// The duplicate pre-check is advisory; the DB unique constraint is the real guard —
+// a concurrent duplicate surfaces as P2002 → 409, never a 500.
 router.post('/:id/assignees', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
@@ -274,32 +370,55 @@ router.post('/:id/assignees', aw(async (req, res) => {
     throw httpError(409, 'One or more users are already assigned to this task');
   }
 
-  await prisma.taskAssignment.createMany({
-    data: userIds.map((userId) => ({ taskId: task.id, userId, status: 'ACTIVE' })),
-  });
-  await logActivity(task.id, user.id, 'ASSIGNED', `Assignees added: ${users.map((u: { name: string }) => u.name).join(', ')}`);
-  await notifyMany({
-    userIds,
-    type: NOTIFICATION_TYPES.TASK_ASSIGNED,
-    title: `New task assigned: ${task.title}`,
-    body: task.description ?? '',
-    taskId: task.id,
-    excludeUserId: user.id,
-  });
-  await sendTaskAssignmentEmails(userIds, {
-    taskTitle: task.title,
-    taskDescription: task.description ?? '',
-    departmentName: task.department.name,
-    deadline: task.deadline,
-    taskId: task.id,
-    creatorName: user.name,
-  });
+  let notificationRows: NotificationRow[];
+  try {
+    notificationRows = await prisma.$transaction(async (tx) => {
+      await tx.taskAssignment.createMany({
+        data: userIds.map((userId) => ({ taskId: task.id, userId, status: 'ACTIVE' })),
+      });
+      await logActivity(
+        tx,
+        task.id,
+        user.id,
+        'ASSIGNED',
+        `Assignees added: ${users.map((u: { name: string }) => u.name).join(', ')}`,
+      );
+      return createNotifications(tx, {
+        userIds,
+        type: NOTIFICATION_TYPES.TASK_ASSIGNED,
+        title: `New task assigned: ${task.title}`,
+        body: task.description ?? '',
+        taskId: task.id,
+        excludeUserId: user.id,
+      });
+    });
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw httpError(409, 'One or more users are already assigned to this task');
+    }
+    throw err;
+  }
+
+  // post-commit side effects — never fail the committed request
+  emitNotificationRows(notificationRows);
+  try {
+    await sendTaskAssignmentEmails(userIds, {
+      taskTitle: task.title,
+      taskDescription: task.description ?? '',
+      departmentName: task.department.name,
+      deadline: task.deadline,
+      taskId: task.id,
+      creatorName: user.name,
+    });
+  } catch (err) {
+    console.error('[email] task assignment email dispatch failed', err);
+  }
   const fresh = await getTaskOr404(task.id);
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
 // DELETE /:id/assignees/:userId — creator only; the removed user's subtasks become
-// unassigned. The coordinator must be cleared first (409 otherwise).
+// unassigned (atomically, same tx). The coordinator must be cleared first (409 otherwise).
 router.delete('/:id/assignees/:userId', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
@@ -311,9 +430,11 @@ router.delete('/:id/assignees/:userId', aw(async (req, res) => {
   const assignment = task.assignments.find((a) => a.userId === userId);
   if (!assignment) throw httpError(404, 'That user is not assigned to this task');
   const removed = await prisma.user.findUnique({ where: { id: userId } });
-  await prisma.taskAssignment.delete({ where: { id: assignment.id } });
-  await prisma.subtask.updateMany({ where: { taskId: task.id, assigneeId: userId }, data: { assigneeId: null } });
-  await logActivity(task.id, user.id, 'ASSIGNMENT_REMOVED', `Assignee removed: ${removed?.name ?? userId}`);
+  await prisma.$transaction(async (tx) => {
+    await tx.taskAssignment.delete({ where: { id: assignment.id } });
+    await tx.subtask.updateMany({ where: { taskId: task.id, assigneeId: userId }, data: { assigneeId: null } });
+    await logActivity(tx, task.id, user.id, 'ASSIGNMENT_REMOVED', `Assignee removed: ${removed?.name ?? userId}`);
+  });
   const fresh = await getTaskOr404(task.id);
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
@@ -336,15 +457,17 @@ router.put('/:id/coordinator', aw(async (req, res) => {
     }
     coordinatorName = assignment.user.name;
   }
-  await prisma.task.update({ where: { id: task.id }, data: { coordinatorId: input.coordinatorId } });
-  await logActivity(
-    task.id,
-    user.id,
-    input.coordinatorId ? 'COORDINATOR_SET' : 'COORDINATOR_REVOKED',
-    input.coordinatorId ? `Coordinator set to ${coordinatorName}` : 'Coordinator revoked',
-  );
-  if (input.coordinatorId) {
-    await notifyMany({
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    await tx.task.update({ where: { id: task.id }, data: { coordinatorId: input.coordinatorId } });
+    await logActivity(
+      tx,
+      task.id,
+      user.id,
+      input.coordinatorId ? 'COORDINATOR_SET' : 'COORDINATOR_REVOKED',
+      input.coordinatorId ? `Coordinator set to ${coordinatorName}` : 'Coordinator revoked',
+    );
+    if (!input.coordinatorId) return [];
+    return createNotifications(tx, {
       userIds: [input.coordinatorId],
       type: NOTIFICATION_TYPES.TASK_ASSIGNED,
       title: `You are now coordinator of: ${task.title}`,
@@ -352,13 +475,16 @@ router.put('/:id/coordinator', aw(async (req, res) => {
       taskId: task.id,
       excludeUserId: user.id,
     });
-  }
+  });
+  emitNotificationRows(notificationRows);
   const fresh = await getTaskOr404(task.id);
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
 // POST /:id/submit-assignment — member marks their OWN assignment complete. Only for
 // subtask-less tasks; triggers maybeMarkInProgress + autoReviewIfAllSubmitted.
+// The status transition is a conditional UPDATE: a duplicate/concurrent submit wins
+// exactly once — the loser gets 409, never a second activity/notification set.
 router.post('/:id/submit-assignment', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
@@ -368,12 +494,24 @@ router.post('/:id/submit-assignment', aw(async (req, res) => {
     throw httpError(409, 'This task has subtasks — submit your subtask instead');
   }
   if (mine.status !== 'ACTIVE') throw httpError(409, `Your assignment is already ${mine.status.toLowerCase()}`);
-  await prisma.taskAssignment.update({ where: { id: mine.id }, data: { status: 'SUBMITTED' } });
-  await logActivity(task.id, user.id, 'SUBMITTED', `${user.name} submitted their assignment`);
-  await maybeMarkInProgress(task.id, user.id);
-  // Notification for the creator happens only when the task is actually submitted
-  // for review (autoReviewIfAllSubmitted) — per the notification matrix.
-  await autoReviewIfAllSubmitted(task.id, user.id);
+
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    const moved = await tx.taskAssignment.updateMany({
+      where: { id: mine.id, status: 'ACTIVE' },
+      data: { status: 'SUBMITTED' },
+    });
+    if (moved.count === 0) {
+      const fresh = await tx.taskAssignment.findUnique({ where: { id: mine.id }, select: { status: true } });
+      throw httpError(409, `Your assignment is already ${(fresh?.status ?? 'submitted').toLowerCase()}`);
+    }
+    await logActivity(tx, task.id, user.id, 'SUBMITTED', `${user.name} submitted their assignment`);
+    await maybeMarkInProgress(tx, task.id, user.id);
+    // Notification for the creator happens only when the task is actually submitted
+    // for review (autoReviewIfAllSubmitted) — per the notification matrix.
+    return autoReviewIfAllSubmitted(tx, task.id, user.id);
+  });
+
+  emitNotificationRows(notificationRows);
   const fresh = await getTaskOr404(task.id);
   emitTaskUpdate(fresh);
   res.json({ task: serializeDetail(fresh, user.id) });
@@ -398,18 +536,31 @@ router.post('/:id/submit', aw(async (req, res) => {
     }
     throw httpError(409, `Subtask "${notAccepted[0].title}" is not accepted yet`);
   }
-  const updated = await prisma.task.update({ where: { id: task.id }, data: { status: 'UNDER_REVIEW' } });
-  await logActivity(task.id, user.id, 'SUBMITTED_FOR_REVIEW', 'Task submitted for final review');
-  await notifyMany({
-    userIds: [task.createdById],
-    type: NOTIFICATION_TYPES.TASK_SUBMITTED_FOR_REVIEW,
-    title: `Work submitted: ${task.title}`,
-    body: 'The coordinator submitted the task for final review.',
-    taskId: task.id,
-    excludeUserId: user.id,
+
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    const moved = await tx.task.updateMany({
+      where: { id: task.id, status: { in: ['IN_PROGRESS', 'CHANGES_REQUESTED'] } },
+      data: { status: 'UNDER_REVIEW' },
+    });
+    if (moved.count === 0) {
+      const fresh = await tx.task.findUnique({ where: { id: task.id }, select: { status: true } });
+      throw httpError(409, `Task cannot be submitted for review from status ${fresh?.status ?? task.status}`);
+    }
+    await logActivity(tx, task.id, user.id, 'SUBMITTED_FOR_REVIEW', 'Task submitted for final review');
+    return createNotifications(tx, {
+      userIds: [task.createdById],
+      type: NOTIFICATION_TYPES.TASK_SUBMITTED_FOR_REVIEW,
+      title: `Work submitted: ${task.title}`,
+      body: 'The coordinator submitted the task for final review.',
+      taskId: task.id,
+      excludeUserId: user.id,
+    });
   });
-  emitTaskUpdate(updated);
-  res.json({ task: serializeDetail(await getTaskOr404(task.id), user.id) });
+
+  emitNotificationRows(notificationRows);
+  const fresh = await getTaskOr404(task.id);
+  emitTaskUpdate(fresh);
+  res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
 // POST /:id/approve — creator only, from UNDER_REVIEW. Notifies active assignees +
@@ -419,20 +570,33 @@ router.post('/:id/approve', aw(async (req, res) => {
   const task = await getTaskOr404(req.params.id);
   requireTaskCreator(task, user.id);
   if (task.status !== 'UNDER_REVIEW') throw httpError(409, 'Only tasks under review can be approved');
-  const updated = await prisma.task.update({ where: { id: task.id }, data: { status: 'COMPLETED' } });
-  await logActivity(task.id, user.id, 'APPROVED', 'Task approved and completed');
-  const recipients = activeAssigneeIds(task);
-  if (task.coordinatorId) recipients.push(task.coordinatorId);
-  await notifyMany({
-    userIds: recipients,
-    type: NOTIFICATION_TYPES.TASK_APPROVED,
-    title: `Task approved: ${task.title}`,
-    body: 'The task has been approved and marked complete.',
-    taskId: task.id,
-    excludeUserId: user.id,
+
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    const moved = await tx.task.updateMany({
+      where: { id: task.id, status: 'UNDER_REVIEW' },
+      data: { status: 'COMPLETED' },
+    });
+    if (moved.count === 0) {
+      // someone else already approved (or moved the task) between our read and write
+      throw httpError(409, 'Only tasks under review can be approved');
+    }
+    await logActivity(tx, task.id, user.id, 'APPROVED', 'Task approved and completed');
+    const recipients = activeAssigneeIds(task);
+    if (task.coordinatorId) recipients.push(task.coordinatorId);
+    return createNotifications(tx, {
+      userIds: recipients,
+      type: NOTIFICATION_TYPES.TASK_APPROVED,
+      title: `Task approved: ${task.title}`,
+      body: 'The task has been approved and marked complete.',
+      taskId: task.id,
+      excludeUserId: user.id,
+    });
   });
-  emitTaskUpdate(updated);
-  res.json({ task: serializeDetail(await getTaskOr404(task.id), user.id) });
+
+  emitNotificationRows(notificationRows);
+  const fresh = await getTaskOr404(task.id);
+  emitTaskUpdate(fresh);
+  res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
 const requestChangesSchema = z.object({ note: z.string().min(1, 'A note is required') });
@@ -447,32 +611,45 @@ router.post('/:id/request-changes', aw(async (req, res) => {
     throw httpError(409, 'Changes can only be requested while the task is under review');
   }
   const input = requestChangesSchema.parse(req.body);
-  const updated = await prisma.task.update({ where: { id: task.id }, data: { status: 'CHANGES_REQUESTED' } });
-  if (task.subtasks.length === 0) {
-    await prisma.taskAssignment.updateMany({
-      where: { taskId: task.id, status: 'SUBMITTED' },
-      data: { status: 'ACTIVE' },
+
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    const moved = await tx.task.updateMany({
+      where: { id: task.id, status: 'UNDER_REVIEW' },
+      data: { status: 'CHANGES_REQUESTED' },
     });
-  }
-  await logActivity(task.id, user.id, 'CHANGES_REQUESTED', `Changes requested: ${input.note}`);
-  const recipients = activeAssigneeIds(task);
-  if (task.coordinatorId) recipients.push(task.coordinatorId);
-  await notifyMany({
-    userIds: recipients,
-    type: NOTIFICATION_TYPES.TASK_CHANGES_REQUESTED,
-    title: `Changes requested: ${task.title}`,
-    body: input.note,
-    taskId: task.id,
-    excludeUserId: user.id,
+    if (moved.count === 0) {
+      throw httpError(409, 'Changes can only be requested while the task is under review');
+    }
+    if (task.subtasks.length === 0) {
+      await tx.taskAssignment.updateMany({
+        where: { taskId: task.id, status: 'SUBMITTED' },
+        data: { status: 'ACTIVE' },
+      });
+    }
+    await logActivity(tx, task.id, user.id, 'CHANGES_REQUESTED', `Changes requested: ${input.note}`);
+    const recipients = activeAssigneeIds(task);
+    if (task.coordinatorId) recipients.push(task.coordinatorId);
+    return createNotifications(tx, {
+      userIds: recipients,
+      type: NOTIFICATION_TYPES.TASK_CHANGES_REQUESTED,
+      title: `Changes requested: ${task.title}`,
+      body: input.note,
+      taskId: task.id,
+      excludeUserId: user.id,
+    });
   });
-  emitTaskUpdate(updated);
-  res.json({ task: serializeDetail(await getTaskOr404(task.id), user.id) });
+
+  emitNotificationRows(notificationRows);
+  const fresh = await getTaskOr404(task.id);
+  emitTaskUpdate(fresh);
+  res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
 const rejectSchema = z.object({ reason: z.string().min(3, 'Rejection reason must be at least 3 characters') });
 
 // POST /:id/reject — a member rejects their own assignment (coordinator cannot).
 // The rejecter's subtasks become unassigned; the task itself continues for others.
+// Conditional UPDATE on the assignment guarantees exactly-one rejection.
 router.post('/:id/reject', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
@@ -483,36 +660,50 @@ router.post('/:id/reject', aw(async (req, res) => {
     throw httpError(409, 'The coordinator cannot reject — ask the original assigner to re-designate');
   }
   if (mine.status !== 'ACTIVE') throw httpError(409, `Your assignment is already ${mine.status.toLowerCase()}`);
-  await prisma.taskAssignment.update({
-    where: { id: mine.id },
-    data: { status: 'REJECTED', rejectionReason: input.reason, rejectedAt: new Date() },
+
+  const notificationRows = await prisma.$transaction(async (tx) => {
+    const moved = await tx.taskAssignment.updateMany({
+      where: { id: mine.id, status: 'ACTIVE' },
+      data: { status: 'REJECTED', rejectionReason: input.reason, rejectedAt: new Date() },
+    });
+    if (moved.count === 0) {
+      const fresh = await tx.taskAssignment.findUnique({ where: { id: mine.id }, select: { status: true } });
+      throw httpError(409, `Your assignment is already ${(fresh?.status ?? 'rejected').toLowerCase()}`);
+    }
+    await tx.subtask.updateMany({ where: { taskId: task.id, assigneeId: user.id }, data: { assigneeId: null } });
+    await logActivity(tx, task.id, user.id, 'REJECTED', `${user.name} rejected their assignment: ${input.reason}`);
+    const recipients = [task.createdById];
+    if (task.coordinatorId) recipients.push(task.coordinatorId);
+    const rows = await createNotifications(tx, {
+      userIds: recipients,
+      type: NOTIFICATION_TYPES.ASSIGNMENT_REJECTED,
+      title: `Assignment rejected: ${task.title}`,
+      body: `${user.name} rejected their assignment: ${input.reason}`,
+      taskId: task.id,
+      excludeUserId: user.id,
+    });
+    await maybeMarkInProgress(tx, task.id, user.id);
+    return rows.concat(await autoReviewIfAllSubmitted(tx, task.id, user.id));
   });
-  await prisma.subtask.updateMany({ where: { taskId: task.id, assigneeId: user.id }, data: { assigneeId: null } });
-  await logActivity(task.id, user.id, 'REJECTED', `${user.name} rejected their assignment: ${input.reason}`);
-  const recipients = [task.createdById];
-  if (task.coordinatorId) recipients.push(task.coordinatorId);
-  await notifyMany({
-    userIds: recipients,
-    type: NOTIFICATION_TYPES.ASSIGNMENT_REJECTED,
-    title: `Assignment rejected: ${task.title}`,
-    body: `${user.name} rejected their assignment: ${input.reason}`,
-    taskId: task.id,
-    excludeUserId: user.id,
-  });
-  await maybeMarkInProgress(task.id, user.id);
-  await autoReviewIfAllSubmitted(task.id, user.id);
-  res.json({ task: serializeDetail(await getTaskOr404(task.id), user.id) });
+
+  emitNotificationRows(notificationRows);
+  const fresh = await getTaskOr404(task.id);
+  emitTaskUpdate(fresh);
+  res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
-// GET /:id/activity — any authenticated user; newest first.
+// GET /:id/activity — any authenticated user; newest first. Optional limit/offset
+// (absent → the full feed, existing frontend untouched).
 router.get('/:id/activity', aw(async (req, res) => {
   requireUser(req);
+  const { limit, offset } = parsePagination(req.query);
   const exists = await prisma.task.findUnique({ where: { id: req.params.id }, select: { id: true } });
   if (!exists) throw httpError(404, 'Task not found');
   const activity = await prisma.taskActivity.findMany({
     where: { taskId: req.params.id },
     include: { actor: true },
     orderBy: { createdAt: 'desc' },
+    ...paginationClauses(limit, offset),
   });
   res.json({
     activity: activity.map(
@@ -528,6 +719,7 @@ router.get('/:id/activity', aw(async (req, res) => {
 }));
 
 // POST /:id/read — upsert the caller's TaskReadState to now (marks discussion read).
+// Already atomic (single upsert) — untouched.
 router.post('/:id/read', aw(async (req, res) => {
   const user = requireUser(req);
   const exists = await prisma.task.findUnique({ where: { id: req.params.id }, select: { id: true } });
@@ -559,46 +751,57 @@ router.post('/:id/subtasks', aw(async (req, res) => {
   if (input.assigneeId) {
     const assignment = task.assignments.find((a) => a.userId === input.assigneeId);
     if (!assignment || assignment.status !== 'ACTIVE') {
-      throw httpError(403, 'Subtask assignee must be an active assignee of this task');
+      throw httpError(403, 'Subtask assignee must be an active assignee of the task');
     }
     assigneeName = assignment.user.name;
   }
   const tagIds = input.tagIds ? [...new Set(input.tagIds)] : [];
-  if (tagIds.length > 0) {
-    const tags = await prisma.tag.findMany({ where: { id: { in: tagIds } } });
-    if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
-  }
-  const subtask = await prisma.subtask.create({
-    data: {
-      taskId: task.id,
-      title: input.title,
-      description: input.description ?? '',
-      assigneeId: input.assigneeId ?? null,
-      createdById: user.id,
-      status: 'ASSIGNED',
-      deadline: input.deadline ?? null,
-      ...(tagIds.length > 0 ? { tags: { create: tagIds.map((tagId) => ({ tagId })) } } : {}),
-    },
-    include: {
-      assignee: { include: { department: { select: { id: true, name: true, slug: true } } } },
-      tags: { include: { tag: true } },
-    },
-  });
-  await logActivity(
-    task.id,
-    user.id,
-    'SUBTASK_CREATED',
-    `Subtask created: ${input.title}${assigneeName ? ` (assigned to ${assigneeName})` : ''}`,
-  );
-  if (input.assigneeId) {
-    await notifyMany({
-      userIds: [input.assigneeId],
-      type: NOTIFICATION_TYPES.TASK_ASSIGNED,
-      title: `New subtask: ${subtask.title}`,
-      body: `In task: ${task.title}`,
-      taskId: task.id,
+
+  const { subtask, notificationRows } = await prisma.$transaction(async (tx) => {
+    // Tags are re-verified INSIDE the tx: a nonexistent tag must fail as a clean 400
+    // (not a P2003 FK violation surfacing as 500) and roll the whole creation back.
+    if (tagIds.length > 0) {
+      const tags = await tx.tag.findMany({ where: { id: { in: tagIds } }, select: { id: true } });
+      if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
+    }
+    const created = await tx.subtask.create({
+      data: {
+        taskId: task.id,
+        title: input.title,
+        description: input.description ?? '',
+        assigneeId: input.assigneeId ?? null,
+        createdById: user.id,
+        status: 'ASSIGNED',
+        deadline: input.deadline ?? null,
+        ...(tagIds.length > 0 ? { tags: { create: tagIds.map((tagId) => ({ tagId })) } } : {}),
+      },
+      include: {
+        assignee: { include: { department: { select: { id: true, name: true, slug: true } } } },
+        tags: { include: { tag: true } },
+      },
     });
-  }
+    await logActivity(
+      tx,
+      task.id,
+      user.id,
+      'SUBTASK_CREATED',
+      `Subtask created: ${input.title}${assigneeName ? ` (assigned to ${assigneeName})` : ''}`,
+    );
+    const rows = input.assigneeId
+      ? await createNotifications(tx, {
+          userIds: [input.assigneeId],
+          type: NOTIFICATION_TYPES.TASK_ASSIGNED,
+          title: `New subtask: ${created.title}`,
+          body: `In task: ${task.title}`,
+          taskId: task.id,
+        })
+      : [];
+    return { subtask: created, notificationRows: rows };
+  });
+
+  emitNotificationRows(notificationRows);
+  // realtime refresh for other viewers — best-effort, never fails the committed create
+  emitTaskUpdateById(task.id).catch((err) => console.error('[realtime] task:update emit failed', err));
   res.json({ subtask: serializeSubtask(subtask) });
 }));
 

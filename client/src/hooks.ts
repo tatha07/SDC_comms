@@ -8,6 +8,13 @@ export function useData<T>(path: string | null, deps: unknown[] = []) {
   const [loading, setLoading] = useState<boolean>(path !== null);
   const [tick, setTick] = useState(0);
   const alive = useRef(true);
+  // Request generation: bumped on EVERY effect run (path/deps/tick change).
+  // Only the run that owns the current generation may commit state, so a slow
+  // response for a superseded query (older filter, previous task id, …) can
+  // never resolve late and overwrite the newer result. The bump also happens
+  // when the new path is null — a query that is no longer wanted must not
+  // commit either.
+  const generation = useRef(0);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
@@ -17,12 +24,20 @@ export function useData<T>(path: string | null, deps: unknown[] = []) {
   }, []);
 
   useEffect(() => {
-    if (path === null) return;
+    const gen = ++generation.current;
+    // path → null while a previous request is still in flight: that request's commit
+    // is (correctly) dropped by the generation guard, so settle loading here too —
+    // otherwise a consumer could observe a stuck spinner for a query nobody wants.
+    if (path === null) { setLoading(false); return; }
     setLoading(true);
     setError(null);
     api.get<T>(path)
-      .then((d) => { if (alive.current) { setData(d); setLoading(false); } })
-      .catch((e: Error) => { if (alive.current) { setError(e.message); setLoading(false); } });
+      .then((d) => {
+        if (alive.current && gen === generation.current) { setData(d); setLoading(false); }
+      })
+      .catch((e: Error) => {
+        if (alive.current && gen === generation.current) { setError(e.message); setLoading(false); }
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path, tick, ...deps]);
 
