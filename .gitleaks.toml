@@ -2,6 +2,9 @@
 #
 # Extends the FULL default rule set — nothing is disabled. The only addition is a
 # narrowly-scoped allowlist below, so every other file keeps the default scanning.
+# (The legacy top-level [allowlist] section is used deliberately: with
+# [extend] useDefault, gitleaks 8.24.x merges this section additively, while
+# [[allowlists]] entries are not honored in that combination.)
 [extend]
 useDefault = true
 
@@ -10,6 +13,6 @@ useDefault = true
 # validateProductionEnv REJECTS public placeholder secrets at production boot.
 # They are inert test fixtures, never credentials — documented here so the
 # allowlist is auditable and no one mistakes it for a suppression of real leaks.
-[[allowlists]]
+[allowlist]
 description = "Security-test fixtures: placeholder-shaped secrets used to test the production env validator"
 paths = ['''server/src/tests/security\.test\.ts''']

@@ -26,7 +26,7 @@ const patchSubtaskSchema = z.object({
   title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)').optional(),
   description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
   deadline: z.union([isoDateSchema, z.null()]).optional(),
-  assigneeId: z.string().nullish(),
+  assigneeId: z.string().max(200, 'Invalid user id').nullish(),
 });
 
 // PATCH /:id — coordinator or task creator. Reassignment must stay within the

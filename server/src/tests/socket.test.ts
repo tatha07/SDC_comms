@@ -375,8 +375,31 @@ describe('room revocation on losing participant status (live eviction)', () => {
     const res = await m1.post(`/api/tasks/${evictTaskId}/reject`).send({ reason: 'leaving this task' });
     expect(res.status).toBe(200);
 
-    // Fire-and-forget eviction: give the hook a moment, then prove the room split.
-    await new Promise((r) => setTimeout(r, 600));
+    // The eviction hook is fire-and-forget post-commit. Instead of a fixed sleep
+    // (flake-prone on a loaded CI runner), PROBE until the split is observed: each
+    // round emits a fresh message to the room; c2 must receive it, and once the
+    // eviction lands c1 no longer does. Deadline-bounded: ~10s.
+    let lastLeakId: string | null = null;
+    c1.on(SOCKET_EVENTS.TASK_MESSAGE_NEW, (p: unknown) => {
+      lastLeakId = (p as { message: { id: string } }).message.id;
+    });
+    const deadline = Date.now() + 10_000;
+    let evicted = false;
+    while (Date.now() < deadline) {
+      const probeId = `m-probe-${Date.now()}`;
+      const got = onceEvent(c2, SOCKET_EVENTS.TASK_MESSAGE_NEW);
+      sdcIo.to(`task:${evictTaskId}`).emit(SOCKET_EVENTS.TASK_MESSAGE_NEW, { message: { id: probeId } });
+      const payload = (await waitFor(got, 2000, 'member2 receives probe')) as { message: { id: string } };
+      expect(payload.message.id).toBe(probeId);
+      await new Promise((r) => setTimeout(r, 150)); // give c1's (non-)delivery a moment
+      if (lastLeakId !== probeId) {
+        evicted = true;
+        break;
+      }
+    }
+    expect(evicted).toBe(true);
+
+    // Final confirmation on a fresh probe: c2 receives, c1 does not.
     let leaked = false;
     c1.on(SOCKET_EVENTS.TASK_MESSAGE_NEW, () => {
       leaked = true;

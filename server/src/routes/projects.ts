@@ -59,7 +59,7 @@ const createProjectSchema = z.object({
     .max(10_000, 'Description is too long (10000 characters max)')
     .optional()
     .transform((v) => v ?? ''),
-  departmentId: z.string().min(1, 'Department is required'),
+  departmentId: z.string().min(1, 'Department is required').max(200, 'Invalid department id'),
   deadline: isoDateSchema.optional(),
 });
 

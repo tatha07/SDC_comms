@@ -97,6 +97,10 @@ Parent task NEVER auto-completes. Only the original assigner's approval complete
 
 Error shape: `{ "error": "message" }` with status 400/401/403/404/409. Validation via zod → 400 with the first issue message.
 
+Input limits enforced on every write (zod → 400): titles/names ≤ 200 chars, descriptions ≤ 10000,
+notes/reasons/message bodies ≤ 2000, tag names ≤ 60, ids ≤ 200, id/tag/assignee lists ≤ 100 items,
+tag colors must be 6-digit hex (`#rrggbb`).
+
 Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 
 ### Auth
@@ -114,9 +118,11 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 - `GET /departments` → `{departments: Department[]}` (Department = {id, name, slug, description, _count?{tasks, users}})
 - `GET /users?departmentId=` → any authenticated user (club roster, no secrets) → `{users: UserDTO[]}` (no passwordHash)
 - `GET /tags` → `{tags: Tag[]}`
-- `POST /tags` leadership only `{name (1..60), color? (hex, e.g. #7c5cff)}` → Tag; a
-  case-insensitive duplicate name returns the existing tag (concurrent same-name creates
-  are mapped from the unique-constraint race onto the same behavior)
+- `POST /tags` leadership only `{name (1..60), color? (6-digit hex, e.g. #7c5cff)}` → Tag; a
+  case-insensitive duplicate name returns the existing tag. Exact-name concurrent creates
+  converge on one tag (the unique-constraint loser maps P2002 onto return-the-existing).
+  Accepted residual: the unique index is case-sensitive, so a concurrent case-VARIANT
+  race ('Urgent' vs 'urgent') can still produce two tags
 
 ### Tasks
 - `GET /tasks?departmentId=&status=&tagId=&q=&assigneeId=&mine=1&projectId=` → `{tasks: TaskCardDTO[]}`

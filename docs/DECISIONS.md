@@ -54,6 +54,9 @@ sensible behaviour and documented it here so the product owner can change it lat
     tests therefore need no Postgres server; production setup uses Postgres per README.
 15. **Sessions** — signed stateless cookie (cookie-session), sameSite=lax, httpOnly.
     Mutations require JSON content-type; CSRF surface is minimal and documented.
+    Consequence of the stateless design: changing your password does NOT revoke other
+    outstanding sessions (there is no server-side session store to invalidate) —
+    `passwordChangedAt`-based session invalidation is a V2 candidate.
 16. **Auto-review for subtask-less tasks** — when every ACTIVE (non-rejected) assignment is
     SUBMITTED the task moves to UNDER_REVIEW automatically; tasks WITH subtasks always require the
     coordinator's explicit "Submit for review" (all subtasks ACCEPTED). Members mark their own work

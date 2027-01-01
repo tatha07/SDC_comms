@@ -15,15 +15,16 @@ function requireUser(req: Request): AuthUser {
   return req.user;
 }
 
-// Hex color only (3/4/6/8 digit forms): the stored value is rendered verbatim into an
-// inline style for every viewer (TagChip), so it must be a color — not an arbitrary
-// CSS string. React's CSSOM-based style assignment already prevents rule injection,
-// this keeps the data clean at the source.
+// 6-digit hex colors only: the client renders the stored value by appending an alpha
+// suffix (`${tag.color}1a` → 8-digit form) — valid ONLY for 6-digit input, so
+// 3/4/5/7/8-digit forms would silently drop the chip background. This also keeps the
+// value a genuine color rather than an arbitrary CSS string (React's CSSOM-based style
+// assignment already prevents rule injection; this keeps the data clean at the source).
 const createSchema = z.object({
   name: z.string().trim().min(1, 'Tag name is required').max(60, 'Tag name is too long (60 characters max)'),
   color: z
     .string()
-    .regex(/^#[0-9a-fA-F]{3,8}$/, 'Color must be a hex value like #7c5cff')
+    .regex(/^#[0-9a-fA-F]{6}$/, 'Color must be a 6-digit hex value like #7c5cff')
     .optional()
     .nullable(),
 });
@@ -39,13 +40,15 @@ router.get('/', aw(async (req, res) => {
 // returns the existing tag unchanged, so concurrent creates stay idempotent: the
 // pre-check is advisory and the UNIQUE constraint is the real guard — the loser of
 // a same-name race maps P2002 to the documented return-the-existing behavior
-// instead of surfacing a 500.
+// instead of surfacing a 500. (Known residual, accepted: the unique index is
+// case-SENSITIVE on both providers, so a concurrent case-VARIANT race — 'Urgent'
+// vs 'urgent' — can still produce two tags; two leaders racing on the same name
+// in different cases is a self-inflicted data nit, not a security issue.)
 router.post('/', aw(async (req, res) => {
   const user = requireUser(req);
   if (!isLeadership(user)) throw httpError(403, 'Only leadership can create tags');
   const input = createSchema.parse(req.body);
   const name = input.name.trim();
-  if (name.length === 0) throw httpError(400, 'Tag name is required');
 
   const existing = await prisma.tag.findMany();
   const duplicate = existing.find((t) => t.name.toLowerCase() === name.toLowerCase());

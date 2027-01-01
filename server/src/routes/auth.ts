@@ -30,10 +30,11 @@ const loginSchema = z.object({
 // two-bucket LoginRateLimiter (lib/rate-limit.ts, hardening item S5): FAILED attempts
 // are counted per source IP AND per normalized email, blocked with 429 + Retry-After,
 // and the behavior is covered by rate-limit.test.ts. CodeQL's
-// js/missing-rate-limiting query only models known rate-limiting libraries, so its
-// alerts on these two hand-rolled-limited routes are suppressed with exactly this
-// justification — the limiting is real, it is just not a recognizable library call.
-router.post('/login', aw(async (req, res) => { // codeql[js/missing-rate-limiting]
+// js/missing-rate-limiting query flags both handlers because it only models known
+// rate-limiting LIBRARIES (express-rate-limit and friends) and cannot recognize a
+// hand-rolled limiter — those two findings are false positives and are dismissed as
+// such on the PR; the limiting is real, it is just not a recognizable library call.
+router.post('/login', aw(async (req, res) => {
   // Brute-force gate (S5): two fixed windows — per source IP and per email — checked
   // together BEFORE any password work. Blocked attempts get 429 + Retry-After with a
   // generic message; only FAILED logins consume quota (see lib/rate-limit.ts).
@@ -91,8 +92,8 @@ const changePasswordSchema = z.object({
 // CURRENT password first; failures feed the same two-bucket rate limiter as login
 // (per-IP + per-email), so the endpoint cannot be used to brute-force the old one.
 // Rate-limited by the same two-bucket loginLimiter as /login (see the comment above
-// for the CodeQL suppression justification).
-router.post('/change-password', aw(async (req, res) => { // codeql[js/missing-rate-limiting]
+// for why CodeQL cannot see it).
+router.post('/change-password', aw(async (req, res) => {
   const user = req.user;
   if (!user) throw httpError(401, 'Authentication required');
   const ip = req.ip ?? 'unknown';

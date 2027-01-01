@@ -32,7 +32,7 @@ contextual: task discussions and announcements, never a general chat.
 | Projects | Lightweight grouping with milestones and per-task deadlines |
 | Theme | Dark/light mode toggle persisted per user (default follows system); solid purple-tinted palette, no gradients |
 | Boot screen | Pixel dot-matrix decoder loading animation ported from the club's Loading-animation-for-sdc repo; ~3.5s, shown once per full page load, click/Esc to skip |
-| Tests | 148 backend tests + 52 client tests (Vitest + React Testing Library) covering auth, sessions, login rate limiting, the permission matrix incl. lead/co-lead parity and legacy role normalization, full task lifecycle, transactional/concurrent task creation (idempotency keys, rollback), subtask review loop, rejection, discussions, deadline scan with dedupe, pagination, data integrity, socket auth/rooms, the setup contract, and role-dependent UI (New Task / Delete visibility, realtime, retry states). The same server suite runs against SQLite locally AND against a real PostgreSQL 16 service container in CI |
+| Tests | 169 backend tests + 52 client tests (Vitest + React Testing Library) covering auth, sessions, login rate limiting, the permission matrix incl. lead/co-lead parity and legacy role normalization, full task lifecycle, transactional/concurrent task creation (idempotency keys, rollback), subtask review loop, rejection, discussions, deadline scan with dedupe, pagination, data integrity, socket auth/rooms, the setup contract, and role-dependent UI (New Task / Delete visibility, realtime, retry states). The same server suite runs against SQLite locally AND against a real PostgreSQL 16 service container in CI |
 
 ## 2. Project structure
 
@@ -56,7 +56,7 @@ SDC_comms/
 │       │                             #  deadline scanner
 │       ├── lib/                      # auth middleware, participants, serializers, constants
 │       ├── sockets/                  # socket.io handlers (rooms + participant checks)
-│       └── tests/                    # vitest suites (148 tests, SQLite + PostgreSQL)
+│       └── tests/                    # vitest suites (169 tests, SQLite + PostgreSQL)
 └── client/                  # React 18 + Vite SPA
     └── src/
         ├── auth.tsx, api.ts, socket.ts, hooks.ts, types.ts
@@ -193,7 +193,7 @@ Runtime hardening applied in every environment (see `server/src/tests/security.t
   "password") are rejected at production boot even when long enough — the example env
   file's old placeholder passed every check and was public in this repository.
 - User-input length caps everywhere (titles 200, descriptions/notes ≤10000, message
-  bodies 2000, id lists ≤100, tag names 60, tag colors must be hex) — authenticated
+  bodies 2000, id lists ≤100, tag names 60, tag colors must be 6-digit hex) — authenticated
   users cannot bloat club-wide lists, activity feeds, or notification bodies.
 - `POST /api/auth/change-password` (current password required, same rate limiter as
   login) lets provisioned users replace the seeded demo password — until now a deployed
@@ -297,7 +297,7 @@ one-click demo logins for convenience in development.
 ## 10. Tests
 
 ```bash
-cd server && npm test          # 148 API/workflow tests (self-contained SQLite, auto-prepared)
+cd server && npm test          # 169 API/workflow tests (self-contained SQLite, auto-prepared)
 cd client && npm test          # 52 component/hook tests (Vitest + React Testing Library)
 ```
 
@@ -305,7 +305,7 @@ The full local gate (lint + typecheck + both test suites + build across both pac
 before pushing; the same checks gate every PR in CI, alongside security checks (`npm run audit` locally; CodeQL,
 dependency review and history-wide secret scanning in CI — see `docs/ci.md` and `CONTRIBUTING.md`).
 
-CI additionally runs two end-to-end verification jobs: **PostgreSQL Integration Tests** (the same 148-test server
+CI additionally runs two end-to-end verification jobs: **PostgreSQL Integration Tests** (the same 169-test server
 suite against a real `postgres:16` service container — the product provider — via `npm run test:pg`) and
 **Clean-Install Setup Verification** (`npm run setup:demo` from a bare checkout, then `test:prepare` alone must
 regenerate both gitignored Prisma clients).
@@ -327,9 +327,9 @@ Server suites (vitest; provider-agnostic — SQLite by default, PostgreSQL in th
 - `platform.test.ts` — roster/departments/tags/announcements visibility + notifications
 - `deadline.test.ts` — 48h deadline scan with dedupeKey dedupe (incl. overlapping scans)
 - `roles.test.ts` — legacy role normalization + lead/co-lead permission parity
-- `security.test.ts` — production env validation, session hardening, security headers
+- `security.test.ts` — production env validation (incl. placeholder-secret rejection), session hardening, security headers, change-password lifecycle
 - `rate-limit.test.ts` — login brute-force protection (per-IP and per-email buckets)
-- `socket.test.ts` — socket authentication + task-room authorization
+- `socket.test.ts` — socket authentication + task-room authorization + LIVE room revocation on losing participant status
 - `pagination.test.ts` — list pagination/offset contract
 - `sanity.test.ts` / `setup.test.ts` — health contract + setup contract (both generated clients)
 
@@ -346,7 +346,7 @@ delivery) and the whole flow was exercised end-to-end in a browser walkthrough.
 
 - `server`: `npm run build` → clean `tsc` output + generated client into `dist/`
 - `client`: `npm run build` → Vite production bundle (~433 kB JS / 43 kB CSS; the boot screen adds the `motion` animation library)
-- `npx tsc --noEmit` clean on both packages; both test suites green (148 server + 52 client tests)
+- `npx tsc --noEmit` clean on both packages; both test suites green (169 server + 52 client tests)
 
 ## 12. Known limitations / open decisions (product-owner input wanted)
 

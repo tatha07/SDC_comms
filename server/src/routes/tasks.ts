@@ -40,21 +40,21 @@ const createTaskSchema = z.object({
     .max(10_000, 'Description is too long (10000 characters max)')
     .optional()
     .transform((v) => v ?? ''),
-  departmentId: z.string().min(1, 'Department is required'),
+  departmentId: z.string().min(1, 'Department is required').max(200, 'Invalid department id'),
   deadline: isoDateSchema.optional(),
-  tagIds: z.array(z.string()).max(100, 'Too many tags (100 max)').optional(),
+  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
   assigneeIds: z
-    .array(z.string())
+    .array(z.string().max(200, 'Invalid user id'))
     .min(1, 'At least one assignee is required')
     .max(100, 'Too many assignees (100 max)'),
-  coordinatorId: z.string().nullish(),
-  projectId: z.string().nullish(),
+  coordinatorId: z.string().max(200, 'Invalid user id').nullish(),
+  projectId: z.string().max(200, 'Invalid project id').nullish(),
   subtasks: z
     .array(
       z.object({
         title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)'),
         description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
-        assigneeId: z.string().nullish(),
+        assigneeId: z.string().max(200, 'Invalid user id').nullish(),
         deadline: isoDateSchema.optional(),
       }),
     )
@@ -274,9 +274,9 @@ const patchTaskSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title is too long (200 characters max)').optional(),
   description: z.string().max(10_000, 'Description is too long (10000 characters max)').optional(),
   deadline: z.union([isoDateSchema, z.null()]).optional(),
-  tagIds: z.array(z.string()).max(100, 'Too many tags (100 max)').optional(),
-  departmentId: z.string().optional(),
-  projectId: z.union([z.string(), z.null()]).optional(),
+  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
+  departmentId: z.string().max(200, 'Invalid department id').optional(),
+  projectId: z.union([z.string().max(200, 'Invalid project id'), z.null()]).optional(),
 });
 
 // PATCH /:id — creator only. tagIds replaces the whole set; deadline may be null.
@@ -358,7 +358,7 @@ router.delete('/:id', aw(async (req, res) => {
 
 const addAssigneesSchema = z.object({
   userIds: z
-    .array(z.string())
+    .array(z.string().max(200, 'Invalid user id'))
     .min(1, 'At least one user id is required')
     .max(100, 'Too many users (100 max)'),
 });
@@ -454,7 +454,7 @@ router.delete('/:id/assignees/:userId', aw(async (req, res) => {
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
-const coordinatorSchema = z.object({ coordinatorId: z.string().nullable() });
+const coordinatorSchema = z.object({ coordinatorId: z.string().max(200, 'Invalid user id').nullable() });
 
 // PUT /:id/coordinator — the original assigner OR a LEAD/CO_LEAD of the task's
 // department (they may change OR abolish — coordinatorId null — the assigner they
@@ -784,9 +784,9 @@ router.post('/:id/read', aw(async (req, res) => {
 const createSubtaskSchema = z.object({
   title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)'),
   description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
-  assigneeId: z.string().nullish(),
+  assigneeId: z.string().max(200, 'Invalid user id').nullish(),
   deadline: isoDateSchema.optional(),
-  tagIds: z.array(z.string()).max(100, 'Too many tags (100 max)').optional(),
+  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
 });
 
 // POST /:id/subtasks — coordinator or task creator. The assignee must be an ACTIVE
@@ -814,14 +814,19 @@ router.post('/:id/subtasks', aw(async (req, res) => {
       if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
     }
     if (input.assigneeId) {
-      // ACTIVE-assignee gate re-read inside the tx — the pre-read snapshot may be stale
-      // if the member's assignment was rejected/removed concurrently (same pattern as
-      // PATCH /api/subtasks/:id: the reject/remove flows null out EXISTING subtasks but
-      // cannot undo a subtask created after their commit — so the create must gate itself).
-      const assignment = await tx.taskAssignment.findUnique({
-        where: { taskId_userId: { taskId: task.id, userId: input.assigneeId } },
+      // ACTIVE-assignee gate enforced as a CONDITIONAL UPDATE (the repo's exactly-once
+      // pattern), not a re-read: under READ COMMITTED a plain findUnique is still
+      // check-then-act — a concurrent rejection could commit between the read and this
+      // create, stranding a subtask on a just-REJECTED member. The same-value UPDATE
+      // takes the row lock, serializing against the in-flight reject/remove: count===0
+      // means the assignment is no longer ACTIVE → 403 and the whole create rolls back.
+      // (A rejection that waits for our lock commits AFTER us — and its null-out of the
+      // member's subtasks then covers this subtask too, keeping the state consistent.)
+      const still = await tx.taskAssignment.updateMany({
+        where: { taskId: task.id, userId: input.assigneeId, status: 'ACTIVE' },
+        data: { status: 'ACTIVE' },
       });
-      if (!assignment || assignment.status !== 'ACTIVE') {
+      if (still.count === 0) {
         throw httpError(403, 'Subtask assignee must be an active assignee of the task');
       }
     }
