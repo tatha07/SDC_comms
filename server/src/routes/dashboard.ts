@@ -4,6 +4,7 @@ import { prisma } from '../db';
 import { ROLES } from '../lib/constants';
 import { taskCardDTO } from '../lib/serialize';
 import { requireUser, TASK_INCLUDE, serializeSubtask } from '../services/tasks.service';
+import { isDevAccount } from '../lib/dev-account';
 import type { AuthUser } from '../lib/auth-middleware';
 
 const router = Router();
@@ -24,11 +25,16 @@ router.get('/', aw(async (req, res) => {
 // ---------------------------------------------------------------------------
 // Leadership (LEAD/CO_LEAD): stats over their own department's tasks, but
 // departmentProgress spans ALL departments — leads supervise all club projects.
+// The seeded dev account (lib/dev-account.ts) gets a CLUB-WIDE scope: its task
+// list, queues and activity feed drop the department filter entirely (matching
+// departmentProgress) so the single dev login sees every domain's stats. Regular
+// leads keep their department scope.
 // ---------------------------------------------------------------------------
 
 async function leadershipDashboard(user: AuthUser) {
+  const clubWide = isDevAccount(user);
   const tasks = await prisma.task.findMany({
-    where: { departmentId: user.departmentId },
+    where: clubWide ? {} : { departmentId: user.departmentId },
     include: TASK_INCLUDE,
     orderBy: { updatedAt: 'desc' },
   });
@@ -90,7 +96,7 @@ async function leadershipDashboard(user: AuthUser) {
     .map(taskCardDTO);
 
   const recentActivity = await prisma.taskActivity.findMany({
-    where: { task: { departmentId: user.departmentId } },
+    where: clubWide ? {} : { task: { departmentId: user.departmentId } },
     include: { actor: true },
     orderBy: { createdAt: 'desc' },
     take: 12,

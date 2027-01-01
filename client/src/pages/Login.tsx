@@ -8,10 +8,7 @@ import { closeSocket } from '../socket';
 import ThemeToggle from '../components/ThemeToggle';
 
 const DEMO_ACCOUNTS = [
-  { email: 'tech.lead@sdc.dev', label: 'Tech Lead', desc: 'runs the Technical department' },
-  { email: 'tech.colead@sdc.dev', label: 'Tech Co-Lead', desc: 'same powers as the lead' },
-  { email: 'arjun@sdc.dev', label: 'Arjun (Core Member)', desc: 'assignee + task coordinator' },
-  { email: 'design.lead@sdc.dev', label: 'Design Lead', desc: 'another department' },
+  { email: 'dev@sdc.dev', password: 'password123', label: 'Dev Account', desc: 'seeded dev account · works across all departments' },
 ];
 
 export default function Login() {
@@ -66,16 +63,16 @@ export default function Login() {
             during `vite build`, so this block is tree-shaken out of dist entirely. */}
         {import.meta.env.DEV && (
           <div className="demo-accounts">
-            <div className="demo-title">Demo accounts (seeded database — dev only)</div>
+            <div className="demo-title">Dev account (seeded database — dev only)</div>
             {DEMO_ACCOUNTS.map((a) => (
               <button key={a.email} className="demo-account-btn" disabled={busy}
-                onClick={(e) => submit(e, { email: a.email, password: 'password123' })}>
+                onClick={(e) => submit(e, { email: a.email, password: a.password })}>
                 <Icons.user />
                 <span>
                   <div style={{ fontWeight: 600 }}>{a.label}</div>
                   <div className="muted small">{a.email} · {a.desc}</div>
                 </span>
-                <span className="demo-role">password123</span>
+                <span className="demo-role">{a.password}</span>
               </button>
             ))}
           </div>

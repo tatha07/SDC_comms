@@ -13,7 +13,7 @@ import { DeadlineChip } from '../components/TaskCard';
 import { Icons } from '../components/icons';
 import { Field, Input, Select, Textarea } from '../components/Field';
 import { Department, ProjectDTO, isLeadershipRole } from '../types';
-import { fmtDate, isDeptLeadOf, isLeadTeam } from '../utils';
+import { fmtDate, isDeptLeadOf, isDevAccount, isLeadTeam } from '../utils';
 import '../styles/pages-tasks.css';
 
 function NewProjectModal({ open, onClose, departments, onDone }: {
@@ -28,7 +28,9 @@ function NewProjectModal({ open, onClose, departments, onDone }: {
   const [busy, setBusy] = useState(false);
   const [nameErr, setNameErr] = useState<string | null>(null);
 
-  const isLockedDept = isLeadTeam(user); // leads/co-leads create projects in their own department only
+  // Leads/co-leads create projects in their own department only — the seeded dev
+  // account's club-wide powers unlock every department here.
+  const isLockedDept = isLeadTeam(user) && !isDevAccount(user);
 
   useEffect(() => {
     if (open) {

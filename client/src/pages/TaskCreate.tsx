@@ -11,7 +11,7 @@ import TagPicker from '../components/TagPicker';
 import UserPicker from '../components/UserPicker';
 import { Icons } from '../components/icons';
 import { Department, ProjectDTO, Tag, TaskDetailDTO, UserDTO, isLeadershipRole } from '../types';
-import { isLeadTeam } from '../utils';
+import { isDevAccount, isLeadTeam } from '../utils';
 import '../styles/pages-tasks.css';
 
 interface SubtaskDraft {
@@ -48,7 +48,9 @@ export default function TaskCreate() {
   const tags = tagsData?.tags ?? [];
   const deptProjects = (projectsData?.projects ?? []).filter((p) => p.department.id === departmentId);
 
-  const isLockedDept = isLeadTeam(user); // LEAD / CO_LEAD may only create in their own department
+  // LEAD / CO_LEAD may only create in their own department — the ONE exception is the
+  // seeded dev account, whose club-wide powers unlock every department here.
+  const isLockedDept = isLeadTeam(user) && !isDevAccount(user);
 
   // Core members cannot create tasks — bounce them back with a toast.
   useEffect(() => {
@@ -58,9 +60,9 @@ export default function TaskCreate() {
     }
   }, [authLoading, user, navigate, toast]);
 
-  // Leads/co-leads are locked to their own department.
+  // Leads/co-leads are locked to their own department (the dev account picks freely).
   useEffect(() => {
-    if (user && isLeadTeam(user)) {
+    if (user && isLeadTeam(user) && !isDevAccount(user)) {
       setDepartmentId(user.department?.id ?? '');
     }
   }, [user]);

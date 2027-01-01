@@ -5,6 +5,7 @@ import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
 import { NOTIFICATION_TYPES, ROLES } from '../lib/constants';
 import { isLeadTeam } from '../lib/auth-middleware';
+import { isDevAccount } from '../lib/dev-account';
 import { createNotifications, emitNotificationRows } from '../services/notifications.service';
 import type { AuthUser } from '../lib/auth-middleware';
 
@@ -47,10 +48,12 @@ function announcementDTO(a: AnnouncementRow) {
 }
 
 // GET / — club-wide announcements plus the caller's department's; pinned first, then newest.
+// The seeded dev account sees EVERY department's feed (it can publish for any department —
+// a read scope narrower than its write scope would silently hide its own posts).
 router.get('/', aw(async (req, res) => {
   const user = requireUser(req);
   const announcements = await prisma.announcement.findMany({
-    where: { OR: [{ departmentId: null }, { departmentId: user.departmentId }] },
+    where: isDevAccount(user) ? undefined : { OR: [{ departmentId: null }, { departmentId: user.departmentId }] },
     include: {
       author: { select: { id: true, name: true } },
       department: { select: { id: true, name: true, slug: true } },
@@ -64,6 +67,9 @@ router.get('/', aw(async (req, res) => {
 // POST / — only LEAD/CO_LEAD may publish, and only for their own department
 // (input.departmentId must equal the publisher's). Core members cannot publish,
 // club-wide (departmentId null) is rejected: there is no club-wide role anymore.
+// The ONE exception is the seeded dev account (lib/dev-account.ts): it may publish
+// for ANY department — one login covers every domain. Club-wide (null) stays
+// rejected for it too: only the department-mismatch check is bypassed, nothing else.
 router.post('/', aw(async (req, res) => {
   const user = requireUser(req);
   const input = createSchema.parse(req.body);
@@ -73,7 +79,7 @@ router.post('/', aw(async (req, res) => {
   if (input.departmentId == null) {
     throw httpError(403, 'Club-wide publishing is not available — choose your department');
   }
-  if (input.departmentId !== user.departmentId) {
+  if (input.departmentId !== user.departmentId && !isDevAccount(user)) {
     throw httpError(403, 'You can only publish announcements for your own department');
   }
 

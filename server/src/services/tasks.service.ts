@@ -16,6 +16,7 @@ import { pushToTask } from './realtime.service';
 import { createNotifications, type NotifyInput } from './notifications.service';
 import { taskCardDTO, assignmentDTO, userDTO, tagRef } from '../lib/serialize';
 import { isLeadTeam } from '../lib/auth-middleware';
+import { isDevAccount } from '../lib/dev-account';
 import type { AuthUser } from '../lib/auth-middleware';
 import type { Prisma, Task, User, TaskAssignment, Subtask, Tag, Notification as NotificationRow } from '../generated/client';
 
@@ -290,13 +291,16 @@ export function requireTaskCreator(task: Pick<TaskDetail, 'createdById'>, userId
 
 /** Gate for DELETE /tasks/:id and PUT /tasks/:id/coordinator: the original assigner,
  *  OR a LEAD/CO_LEAD of the task's department (they may delete tasks in their
- *  department and appoint or abolish the coordinator they designated). */
+ *  department and appoint or abolish the coordinator they designated), OR the seeded
+ *  dev account (lib/dev-account.ts) — its club-wide powers cover tasks of EVERY
+ *  department, not just its home Technical department. */
 export function requireTaskCreatorOrDeptLead(
   task: Pick<TaskDetail, 'createdById' | 'departmentId'>,
   user: AuthUser,
 ): void {
   if (task.createdById === user.id) return;
   if (isLeadTeam(user) && user.departmentId === task.departmentId) return;
+  if (isDevAccount(user)) return;
   throw httpError(403, 'Only the original assigner or a lead of that department can do this');
 }
 

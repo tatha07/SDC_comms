@@ -8,12 +8,14 @@ sensible behaviour and documented it here so the product owner can change it lat
    was club-wide; that role has since been removed — see #20. Leads/co-leads are the department
    authority.) The department is just membership data.
 2. **No account-creation hierarchy in V1** — no public registration, no role admin UI.
-   Accounts exist only via the seed script / DB provisioning. Login page includes demo
-   account quick-select purely for local development, and the panel is compiled OUT of
-   production builds (`import.meta.env.DEV` gate — `vite build` tree-shakes it away), so
-   the seeded demo password is never advertised on a deployed login screen. A
-   `POST /api/auth/change-password` endpoint lets provisioned users replace the seeded
-   demo password (there is intentionally still no self-service account creation).
+   Accounts exist only via the seed script / DB provisioning. The seed provisions the
+   club's four real departments plus exactly ONE dev account (see #28); real members are
+   provisioned the same way for real deployments. The login page's dev-account
+   quick-login button is purely for local development and is compiled OUT of production
+   builds (`import.meta.env.DEV` gate — `vite build` tree-shakes it away), so the seeded
+   password is never advertised on a deployed login screen. A
+   `POST /api/auth/change-password` endpoint lets provisioned users replace a seeded
+   password (there is intentionally still no self-service account creation).
 3. **Auto submit-for-review when a task has no subtasks** — for individual / group tasks
    without subtasks, when every ACTIVE assignment is SUBMITTED the task automatically
    becomes UNDER_REVIEW (the original assigner is notified). Tasks WITH subtasks require
@@ -82,8 +84,9 @@ sensible behaviour and documented it here so the product owner can change it lat
     change or abolish (clear) the coordinator/assigner of any task in their department, even
     when someone else created it. Both endpoints were creator-only before.
 23. **Club-wide announcement creation removed** — `POST /api/announcements` with
-    `departmentId: null` returns 403; leads/co-leads publish only for their own department.
-    The seed keeps one legacy pinned club-wide welcome item that stays readable, display-only.
+    `departmentId: null` returns 403; leads/co-leads publish only for their own department
+    (the seeded dev account may publish for any department — see #28). Club-wide items that
+    already exist in a database stay readable, display-only; the seed creates none.
 24. **No notification on task deletion** — when a task is deleted, its linked notifications
     are purged (so nobody follows a stale link), and no new "task deleted" notification is sent.
 25. **Dashboard supervision scope** — leads/co-leads receive kind `department`: stats for their
@@ -95,3 +98,17 @@ sensible behaviour and documented it here so the product owner can change it lat
 27. **Theme: solid tokens, no gradients** — dark/light mode is implemented with solid colour
     tokens switched via a `data-theme` attribute (persisted per user; default follows the
     system). The palette is purple-tinted and deliberately gradient-free.
+28. **One dev account, app runs on real data** — the fabricated demo universe (16 invented
+    members, their tasks, subtasks, discussions, project, announcements and notifications)
+    was removed from the seed. The seed now provisions only the four real departments and a
+    single dev account (`dev@sdc.dev`, role LEAD, home department Technical). From there the
+    app runs on real data: every task, project, announcement, discussion and notification
+    comes from actual usage. The dev account carries lead-team powers in EVERY department —
+    create tasks/projects in any department, publish announcements for any department, task
+    participant everywhere, club-wide leadership dashboard — so one quick login covers every
+    domain, while regular LEAD/CO_LEAD stay strictly department-scoped per #20. It is an
+    email-marker account (`server/src/lib/dev-account.ts`), not a role — and the marker is
+    structurally inert when `NODE_ENV=production`, so even a mistakenly seeded production
+    database leaves it a plain department lead. The read scopes match: the dev account's
+    announcement feed and dashboard cover every department. Dev/demo only: never seed a
+    production database.

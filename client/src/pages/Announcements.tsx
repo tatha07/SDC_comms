@@ -4,15 +4,15 @@ import Button from '../components/Button';
 import EmptyState from '../components/EmptyState';
 import Modal from '../components/Modal';
 import { Badge } from '../components/Badge';
-import { Field, Input, Textarea } from '../components/Field';
+import { Field, Input, Select, Textarea } from '../components/Field';
 import { LoadingBlock } from '../components/Spinner';
 import { Icons } from '../components/icons';
 import { useToast } from '../components/Toast';
 import { useAuth } from '../auth';
 import { api } from '../api';
 import { useData } from '../hooks';
-import { AnnouncementDTO } from '../types';
-import { isLeadTeam, relTime } from '../utils';
+import { AnnouncementDTO, Department } from '../types';
+import { isDevAccount, isLeadTeam, relTime } from '../utils';
 import '../styles/pages-core.css';
 
 type FeedFilter = 'all' | 'club' | 'dept';
@@ -66,8 +66,15 @@ export default function Announcements() {
   const [posting, setPosting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Leads and co-leads publish announcements for their own department only (no club-wide option).
-  const canCompose = !!user && isLeadTeam(user) && !!user.department;
+  // Leads and co-leads publish announcements for their own department only (no club-wide
+  // option) — the seeded dev account may publish for ANY department (its club-wide powers).
+  const isDev = isDevAccount(user);
+  const canCompose = !!user && isLeadTeam(user) && (!!user.department || isDev);
+
+  // Department picker for the dev account (regular leads publish to their own fixed department).
+  const { data: departmentsData } = useData<{ departments: Department[] }>(isDev ? '/api/departments' : null);
+  const departments = departmentsData?.departments ?? [];
+  const [targetDeptId, setTargetDeptId] = useState('');
 
   if (!user) return null;
 
@@ -81,6 +88,7 @@ export default function Announcements() {
     setBody('');
     setPinned(false);
     setFormError(null);
+    setTargetDeptId('');
     setComposeOpen(true);
   };
 
@@ -90,6 +98,10 @@ export default function Announcements() {
       setFormError('Title and body are required.');
       return;
     }
+    if (isDev && !targetDeptId) {
+      setFormError('Select a department to publish to.');
+      return;
+    }
     setPosting(true);
     setFormError(null);
     try {
@@ -97,7 +109,7 @@ export default function Announcements() {
         title: title.trim(),
         body: body.trim(),
         pinned,
-        departmentId: user.department!.id,
+        departmentId: isDev ? targetDeptId : user.department!.id,
       });
       push('Announcement published', 'success');
       setComposeOpen(false);
@@ -192,8 +204,22 @@ export default function Announcements() {
               style={{ minHeight: 132 }}
             />
           </Field>
-          <Field label="Audience" hint="Leads and co-leads publish to their own department.">
-            <div className="audience-fixed">My department ({user.department?.name})</div>
+          <Field
+            label="Audience"
+            hint={isDev ? 'The dev account publishes to any department it selects.' : 'Leads and co-leads publish to their own department.'}
+          >
+            {isDev ? (
+              <Select value={targetDeptId} onChange={(e) => setTargetDeptId(e.target.value)}>
+                <option value="">
+                  {departments.length ? 'Publish to department…' : 'Loading departments…'}
+                </option>
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </Select>
+            ) : (
+              <div className="audience-fixed">My department ({user.department?.name})</div>
+            )}
           </Field>
           <div className="check-row">
             <input

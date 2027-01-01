@@ -8,7 +8,7 @@ The short guide to getting a change merged. Details live in `docs/ci.md`; conven
 npm run setup
 ```
 
-Installs `server/` and `client/` dependencies, generates the Prisma client, pushes the schema to your local database, and seeds demo data. See the README if you need a different database configuration (SQLite demo mode, Postgres, etc.).
+Installs `server/` and `client/` dependencies, generates the Prisma client, pushes the schema to your local database, and provisions the four departments plus the single dev account (no mock data — the app runs on real data from there; see README §9). See the README if you need a different database configuration (SQLite demo mode, Postgres, etc.).
 
 ## The golden rule
 
@@ -18,7 +18,7 @@ Run this before every push:
 npm run verify
 ```
 
-It runs lint, typecheck, **both test suites** (73 server tests + 25 client component tests), and build across both packages — the same sequence CI runs on your pull request. If it fails locally, it will fail in CI. Fix it before pushing and save everyone the round trip.
+It runs lint, typecheck, **both test suites** (177 server tests + 52 client component tests), and build across both packages — the same sequence CI runs on your pull request. If it fails locally, it will fail in CI. Fix it before pushing and save everyone the round trip.
 
 Also keep the tree secret-free and the runtime dependencies clean:
 

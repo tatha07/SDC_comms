@@ -19,6 +19,15 @@ Leadership = LEAD, CO_LEAD. The co-lead has **identical powers** to the lead. Th
 club-wide management role anymore — everything is department-scoped: leads can post only in
 their respective departments.
 
+**Dev-account exception (dev/demo databases only):** the seed provisions exactly one
+bootstrap account, `dev@sdc.dev` (see DECISIONS.md #28), that acts as lead-team in EVERY
+department: cross-department task/project creation and management, announcements for any
+department, participant of every task discussion, and a club-wide leadership dashboard.
+This is an email-marker account (`server/src/lib/dev-account.ts`), not a role — regular
+users' powers are unchanged, the account only exists in seeded dev/demo databases, and the
+marker is structurally inert when `NODE_ENV=production` (a mistakenly seeded production
+DB would leave it a plain department lead).
+
 ### Permission matrix (enforced on the backend, in services)
 
 | Action | LEAD / CO_LEAD | CORE_MEMBER |
@@ -40,9 +49,11 @@ their respective departments.
 
 "Creator" = the user in `Task.createdById` (the original assigner). The coordinator is `Task.coordinatorId` and must be one of the task's active assignees.
 
+Every "**only own dept**"/"own dept only"/"creator or LEAD/CO_LEAD of the task's department" cell above also permits the seeded dev account (dev/demo only — see Roles).
+
 ### Task participants (discussion access + notification fan-out)
 
-Participants of a task = original assigner (`createdById`) + ACTIVE (non-rejected) assignees + coordinator + LEAD/CO_LEAD of the task's department. (The former club-wide management clause was removed with the role.) Subtask assignees are always drawn from parent assignees, so they are covered by "active assignees".
+Participants of a task = original assigner (`createdById`) + ACTIVE (non-rejected) assignees + coordinator + LEAD/CO_LEAD of the task's department + the seeded dev account (dev/demo only, every task). (The former club-wide management clause was removed with the role.) Subtask assignees are always drawn from parent assignees, so they are covered by "active assignees".
 
 Legacy DB role aliases (`DEPT_LEAD`, `DEPT_CO_LEAD`, `MEMBER`) normalize to `LEAD`/`CO_LEAD`/`CORE_MEMBER`
 in sessions; every role-filtered DATABASE query includes the legacy values as well
@@ -176,10 +187,11 @@ All task/subtask state transitions use conditional updates inside transactions: 
 `MessageDTO = {id, taskId, author: {id,name}, body, parentId?, createdAt}`
 
 ### Announcements
-- `GET /announcements` → `{announcements: AnnouncementDTO[]}` (club-wide + user's dept; pinned first, then newest)
-- `POST /announcements` LEAD/CO_LEAD, own dept id only `{title, body, pinned?}` → notifies audience.
-  Club-wide creation (`departmentId: null`) is **removed** — returns 403; existing club-wide items
-  (the seed keeps one legacy pinned welcome item) remain readable, display-only.
+- `GET /announcements` → `{announcements: AnnouncementDTO[]}` (club-wide + user's dept; pinned first, then newest). The seeded dev account sees EVERY department's feed (its write scope).
+- `POST /announcements` LEAD/CO_LEAD, own dept id only `{title, body, pinned?}` → notifies audience
+  (the seeded dev account may publish for any department — see Roles).
+  Club-wide creation (`departmentId: null`) is **removed** — returns 403; club-wide items that
+  already exist in a database remain readable, display-only (the seed creates none).
 - `AnnouncementDTO = {id, title, body, author: {id,name}, department: {id,name,slug} | null, pinned, createdAt}`
 
 ### Notifications
@@ -196,6 +208,7 @@ All task/subtask state transitions use conditional updates inside transactions: 
 - `GET /dashboard` → role-adaptive:
   - leads/co-leads: `{kind: 'department', scope: {department}, stats: {total, completed, inProgress, underReview, changesRequested, overdue, pendingApproval, rejectedAssignments}, departmentProgress: [{department, total, completed, overdue}], upcomingDeadlines: TaskCardDTO[], pendingApprovals: TaskCardDTO[], recentActivity: ActivityDTO[], rejections: TaskCardDTO[]}` — stats cover the lead's OWN department, while departmentProgress covers ALL departments (supervision of all club projects). There is no 'management' kind anymore.
   - core member: `{kind:'member', assignedTasks: TaskCardDTO[], inHand: SubtaskDTO+{taskTitle, taskId}[], completedTasks: TaskCardDTO[], upcomingDeadlines: TaskCardDTO[]}`
+  - seeded dev account (dev/demo only): `{kind: 'department'}` with the department filter dropped — stats, queues, upcomingDeadlines and recentActivity cover EVERY department (see Roles).
 
 ## Socket.IO (same origin as HTTP)
 

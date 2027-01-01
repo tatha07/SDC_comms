@@ -26,13 +26,13 @@ contextual: task discussions and announcements, never a general chat.
 | Subtasks | Coordinator (or creator) delegates, reassigns, accepts or requests changes; unassigned subtasks block review submission |
 | Rejection | Member rejects own assignment with mandatory reason; others continue; rejecter's subtasks become unassigned |
 | Discussions | Per-task text chat with replies, live Socket.IO delivery, participant-only access (backend-enforced), unread counts, @Full Name mentions |
-| Announcements | Per-department only (leads/co-leads, own department), pinned items, audience notifications; club-wide creation removed — the seeded legacy club-wide item is display-only |
+| Announcements | Per-department (leads/co-leads, own department; the dev account may publish for any department), pinned items, audience notifications; club-wide creation removed |
 | Notifications | In-app for all relevant events; **email sent only when a task is assigned** |
 | Dashboard | Role-adaptive: leads/co-leads (own-department stats + per-department progress across ALL departments for supervision), core members (assigned / in hand / completed / deadlines) |
 | Projects | Lightweight grouping with milestones and per-task deadlines |
 | Theme | Dark/light mode toggle persisted per user (default follows system); solid purple-tinted palette, no gradients |
 | Boot screen | Pixel dot-matrix decoder loading animation ported from the club's Loading-animation-for-sdc repo; ~3.5s, shown once per full page load, click/Esc to skip |
-| Tests | 169 backend tests + 52 client tests (Vitest + React Testing Library) covering auth, sessions, login rate limiting, the permission matrix incl. lead/co-lead parity and legacy role normalization, full task lifecycle, transactional/concurrent task creation (idempotency keys, rollback), subtask review loop, rejection, discussions, deadline scan with dedupe, pagination, data integrity, socket auth/rooms, the setup contract, and role-dependent UI (New Task / Delete visibility, realtime, retry states). The same server suite runs against SQLite locally AND against a real PostgreSQL 16 service container in CI |
+| Tests | 177 backend tests + 52 client tests (Vitest + React Testing Library) covering auth, sessions, login rate limiting, the permission matrix incl. lead/co-lead parity and legacy role normalization, the dev-account scope, full task lifecycle, transactional/concurrent task creation (idempotency keys, rollback), subtask review loop, rejection, discussions, deadline scan with dedupe, pagination, data integrity, socket auth/rooms, the setup contract, and role-dependent UI (New Task / Delete visibility, realtime, retry states). The same server suite runs against SQLite locally AND against a real PostgreSQL 16 service container in CI |
 
 ## 2. Project structure
 
@@ -44,7 +44,7 @@ SDC_comms/
 │   └── AGENT_CONTEXT.md     # working conventions for contributors
 ├── server/                  # Express + TypeScript API
 │   ├── prisma/schema.prisma # PostgreSQL product schema
-│   ├── prisma/seed.ts       # demo data (16 users, 4 departments, tasks, projects, announcements)
+│   ├── prisma/seed.ts       # provisions the 4 real departments + ONE dev account (no mock data)
 │   ├── scripts/make-sqlite-schema.mjs  # derives the SQLite test/demo schema
 │   ├── scripts/copy-generated.mjs      # copies generated clients into dist/ on build (cross-platform)
 │   └── src/
@@ -56,7 +56,7 @@ SDC_comms/
 │       │                             #  deadline scanner
 │       ├── lib/                      # auth middleware, participants, serializers, constants
 │       ├── sockets/                  # socket.io handlers (rooms + participant checks)
-│       └── tests/                    # vitest suites (169 tests, SQLite + PostgreSQL)
+│       └── tests/                    # vitest suites (177 tests, SQLite + PostgreSQL)
 └── client/                  # React 18 + Vite SPA
     └── src/
         ├── auth.tsx, api.ts, socket.ts, hooks.ts, types.ts
@@ -196,7 +196,7 @@ Runtime hardening applied in every environment (see `server/src/tests/security.t
   bodies 2000, id lists ≤100, tag names 60, tag colors must be 6-digit hex) — authenticated
   users cannot bloat club-wide lists, activity feeds, or notification bodies.
 - `POST /api/auth/change-password` (current password required, same rate limiter as
-  login) lets provisioned users replace the seeded demo password — until now a deployed
+  login) lets provisioned users replace a seeded password — until now a deployed
   account was stuck with a publicly known credential forever.
 
 **Behind a reverse proxy (nginx & co.):** set `TRUST_PROXY=1` and forward
@@ -223,11 +223,12 @@ npm run setup        # install-all → generate BOTH clients → db:push → db:
 npm run setup:demo   # install-all → generate BOTH clients → demo:push → demo:seed (SQLite demo.db)
 ```
 
-> **Never run `db:seed` against a production database.** The seed creates demo accounts
-> with the publicly documented password `password123` (§9). Production accounts must be
-> provisioned directly in the database with strong, unique passwords — members can then
-> change their own via `POST /api/auth/change-password`. Production also requires
-> `NODE_ENV=production` (see the environment checklist in §8) so the fail-fast
+> **Never run `db:seed` against a production database.** The seed wipes all data and
+> provisions the four departments plus the single dev account (`dev@sdc.dev` /
+> `password123`), which carries lead-team powers in **every** department (§9). Production
+> accounts must be provisioned directly in the database with strong, unique passwords —
+> members can then change their own via `POST /api/auth/change-password`. Production also
+> requires `NODE_ENV=production` (see the environment checklist in §8) so the fail-fast
 > configuration gate runs at boot.
 
 The product runs on PostgreSQL — create a database (any name, e.g. `sdc_workspace`) in your
@@ -237,7 +238,7 @@ root (or step by step inside `server/`):
 ```bash
 npm run generate:all  # generate BOTH prisma clients (postgresql + sqlite variant)
 npm run db:push       # or: npx prisma migrate dev --name init for migrations
-npm run db:seed       # demo data (WARNING: wipes existing data)
+npm run db:seed       # provisions departments + the dev account (WARNING: wipes existing data)
 ```
 
 For **local demo/tests without a Postgres server** the repo derives a SQLite variant of the identical
@@ -247,7 +248,7 @@ all scripts are cross-platform, no shell env prefixes needed):
 ```bash
 cd server
 npm run demo:push     # reset prisma/demo.db (SQLite variant schema)
-npm run demo:seed     # seed demo data into SQLite
+npm run demo:seed     # provision departments + dev account into SQLite
 ```
 
 ## 8. Run locally
@@ -271,33 +272,36 @@ npm run dev:demo            # [api] dev server on SQLite demo.db + [web] Vite
 # server-only equivalent: npm --prefix server run dev:demo
 ```
 
-## 9. Demo accounts (seeded)
+## 9. Dev account (seeded)
 
-Password for every account: **`password123`**
+The seed creates **exactly one account** — no mock users, tasks or projects. Everything
+else in the app is real data: tasks, projects, announcements, discussions and
+notifications all come from actual usage.
 
-These accounts exist for local development and demo data only — the login page's
-quick-select buttons appear in dev builds only and are compiled out of production
-bundles. Any real deployment must not keep seeded credentials: provision accounts with
-unique passwords, or have each user change theirs via `POST /api/auth/change-password`
-immediately after first login.
+| Email | Role | Department |
+|---|---|---|
+| dev@sdc.dev (password: `password123`) | LEAD | Technical (acts in **all** departments) |
 
-| Email | Role |
-|---|---|
-| tech.lead@sdc.dev / tech.colead@sdc.dev | Technical lead + co-lead (Riya Sharma / Vikram Singh) |
-| design.lead@sdc.dev / design.colead@sdc.dev | Design lead + co-lead (Ishita Rao / Tara Sen) |
-| events.lead@sdc.dev / events.colead@sdc.dev | Events & Operations lead + co-lead (Karan Patel / Ravi Kumar) |
-| content.lead@sdc.dev / content.colead@sdc.dev | Content & Media lead + co-lead (Sneha Iyer / Diya Menon) |
-| arjun@sdc.dev / priya@sdc.dev / dev@sdc.dev | Technical core members (Arjun is a task coordinator in the seed) |
-| neha@sdc.dev / rohan@sdc.dev | Design core members |
-| ananya@sdc.dev / aditya@sdc.dev / meera@sdc.dev | Events / Content core members |
+The dev account is the bootstrap login for development and demos: it holds lead-team
+powers in **every** department — create tasks and projects in any department, publish
+announcements for any department, participate in every task discussion, and a club-wide
+leadership dashboard — so one quick login covers all four domains (Technical, Design,
+Events & Operations, Content & Media). Regular LEAD/CO_LEAD users remain strictly
+department-scoped (see docs/CONTRACT.md).
 
-Departments: Technical, Design, Events & Operations, Content & Media. The login screen offers
-one-click demo logins for convenience in development.
+The login page's one-click quick-login button for this account appears in dev builds only
+and is compiled out of production bundles, and the club-wide powers themselves are inert
+whenever `NODE_ENV=production` — even a mistakenly seeded production database leaves the
+account as a plain department lead. Any real deployment must not keep seeded credentials:
+provision accounts with unique passwords, or have each user change theirs via
+`POST /api/auth/change-password` immediately after first login. Real members are
+provisioned through the seed script or directly in the database (there is no public
+registration in V1).
 
 ## 10. Tests
 
 ```bash
-cd server && npm test          # 169 API/workflow tests (self-contained SQLite, auto-prepared)
+cd server && npm test          # 177 API/workflow tests (self-contained SQLite, auto-prepared)
 cd client && npm test          # 52 component/hook tests (Vitest + React Testing Library)
 ```
 
@@ -305,7 +309,7 @@ The full local gate (lint + typecheck + both test suites + build across both pac
 before pushing; the same checks gate every PR in CI, alongside security checks (`npm run audit` locally; CodeQL,
 dependency review and history-wide secret scanning in CI — see `docs/ci.md` and `CONTRIBUTING.md`).
 
-CI additionally runs two end-to-end verification jobs: **PostgreSQL Integration Tests** (the same 169-test server
+CI additionally runs two end-to-end verification jobs: **PostgreSQL Integration Tests** (the same 177-test server
 suite against a real `postgres:16` service container — the product provider — via `npm run test:pg`) and
 **Clean-Install Setup Verification** (`npm run setup:demo` from a bare checkout, then `test:prepare` alone must
 regenerate both gitignored Prisma clients).
@@ -346,14 +350,15 @@ delivery) and the whole flow was exercised end-to-end in a browser walkthrough.
 
 - `server`: `npm run build` → clean `tsc` output + generated client into `dist/`
 - `client`: `npm run build` → Vite production bundle (~433 kB JS / 43 kB CSS; the boot screen adds the `motion` animation library)
-- `npx tsc --noEmit` clean on both packages; both test suites green (169 server + 52 client tests)
+- `npx tsc --noEmit` clean on both packages; both test suites green (177 server + 52 client tests)
 
 ## 12. Known limitations / open decisions (product-owner input wanted)
 
 - **Account provisioning** is deliberately absent (V1 brief defers it): users are seeded or created
   directly in the DB; roles/department changes need a script or SQL today.
 - Club-wide announcement creation is removed (403): leads/co-leads publish only for their own
-  department; the seeded legacy club-wide welcome item is display-only.
+  department (the seeded dev account may publish for any department); club-wide items that
+  already exist in a database are display-only — the seed creates none.
 - Projects are informational grouping (no per-milestone task roll-up); discussion is text-only
   (no attachments); no i18n; English UI only.
 - Deadline reminders fire hourly for ≤48h deadlines and are deduped per user+task; there is no

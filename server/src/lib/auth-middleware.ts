@@ -1,5 +1,6 @@
 import { Request } from 'express';
 import { LEADERSHIP_ROLES, normalizeRole, ROLES } from './constants';
+import { isDevAccount } from './dev-account';
 
 // Express augmentation for the session user.
 declare global {
@@ -42,6 +43,11 @@ export function requireAuth(req: Request): AuthUser {
 }
 
 // There is no club-wide role anymore: leads/co-leads operate ONLY in their own department.
+// The ONE exception is the seeded dev account (see lib/dev-account.ts): its email marker
+// grants lead-team powers across EVERY department so a single login covers every domain
+// on dev/demo databases — task/project creation, milestones, everything this gate guards.
+// Regular roles stay department-scoped.
 export function canOperateInDepartment(user: AuthUser, departmentId: string): boolean {
+  if (isDevAccount(user)) return true;
   return isLeadTeam(user) && user.departmentId === departmentId;
 }
