@@ -1,0 +1,15 @@
+# Gitleaks configuration for SDC_comms.
+#
+# Extends the FULL default rule set — nothing is disabled. The only addition is a
+# narrowly-scoped allowlist below, so every other file keeps the default scanning.
+[extend]
+useDefault = true
+
+# server/src/tests/security.test.ts intentionally contains placeholder-shaped
+# SESSION_SECRET fixtures (e.g. 'change-me-to-a-long-random-string') that verify
+# validateProductionEnv REJECTS public placeholder secrets at production boot.
+# They are inert test fixtures, never credentials — documented here so the
+# allowlist is auditable and no one mistakes it for a suppression of real leaks.
+[[allowlists]]
+description = "Security-test fixtures: placeholder-shaped secrets used to test the production env validator"
+paths = ['''server/src/tests/security\.test\.ts''']
