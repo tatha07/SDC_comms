@@ -89,6 +89,49 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
     expect(list.body.tags.map((t: any) => t.name)).toEqual(['backend', 'urgent']);
   });
 
+  it('rejects non-hex tag colors (the stored value renders into every viewer inline style)', async () => {
+    const lead = await loginAgent('lead@test.dev');
+    // A CSS-looking string is not a color — must never reach the stored/rendered value.
+    const cssPayload = await lead.post('/api/tags').send({ name: 'css-try', color: 'red;} body{display:none' });
+    expect(cssPayload.status).toBe(400);
+    expect(cssPayload.body.error).toContain('hex');
+    expect(await prisma.tag.findFirst({ where: { name: 'css-try' } })).toBeNull();
+
+    const named = await lead.post('/api/tags').send({ name: 'named-color', color: 'red' });
+    expect(named.status).toBe(400);
+
+    const hex = await lead.post('/api/tags').send({ name: 'hexed', color: '#7c5cff' });
+    expect(hex.status).toBe(200);
+    expect(hex.body.tag).toMatchObject({ name: 'hexed', color: '#7c5cff' });
+  });
+
+  it('caps tag name length (60 chars) — oversized names get 400', async () => {
+    const lead = await loginAgent('lead@test.dev');
+    const res = await lead.post('/api/tags').send({ name: 'x'.repeat(61) });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('60 characters max');
+  });
+
+  it('caps task input sizes: oversized titles are rejected before any DB work', async () => {
+    const lead = await loginAgent('lead@test.dev');
+    const res = await lead.post('/api/tasks').send({
+      title: 'x'.repeat(201),
+      description: '',
+      departmentId: technicalId,
+      assigneeIds: [ids['member1@test.dev']],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('200 characters max');
+    const res2 = await lead.post('/api/tasks').send({
+      title: 'ok title',
+      description: '',
+      departmentId: technicalId,
+      assigneeIds: new Array(101).fill(ids['member1@test.dev']),
+    });
+    expect(res2.status).toBe(400);
+    expect(res2.body.error).toContain('100 max');
+  });
+
   it('forbids core members from publishing announcements', async () => {
     const member = await loginAgent('member1@test.dev');
     const res = await member.post('/api/announcements').send({ title: 'Nope', body: 'Nope', departmentId: null });

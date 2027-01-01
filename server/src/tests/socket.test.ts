@@ -15,10 +15,12 @@ import { buildSessionOptions } from '../lib/session';
 import {
   createSocketServer,
   createSocketAuthMiddleware,
+  createTaskRoomEvictor,
   buildAllowedOrigins,
   buildSocketOriginCheck,
   type SdcSocket,
 } from '../sockets';
+import { setTaskRoomEvictor } from '../services/realtime.service';
 import { SOCKET_EVENTS } from '../lib/constants';
 import { prisma } from '../db';
 import { app, resetDb, seedTestUsers, loginAgent } from './helpers';
@@ -328,5 +330,72 @@ describe('task room authorization (#14-server)', () => {
     sdcIo.to(`task:${taskId}`).emit(SOCKET_EVENTS.TASK_MESSAGE_NEW, { message: { id: 'm-live' } });
     const payload = (await waitFor(received, 5000, 'task:message:new')) as { message: { id: string } };
     expect(payload.message.id).toBe('m-live');
+  });
+});
+
+describe('room revocation on losing participant status (live eviction)', () => {
+  it('rejecting an assignment evicts the rejecter’s LIVE sockets from the task room — other participants keep receiving', async () => {
+    // Wire the production eviction hook (same as src/index.ts does at boot).
+    setTaskRoomEvictor(createTaskRoomEvictor(sdcIo));
+
+    // Fresh task (member1 + member2 assigned) so no other test’s room state is touched.
+    const dept = await prisma.department.findUniqueOrThrow({ where: { slug: 'technical' } });
+    const m1row = await prisma.user.findUniqueOrThrow({ where: { email: 'member1@test.dev' } });
+    const m2row = await prisma.user.findUniqueOrThrow({ where: { email: 'member2@test.dev' } });
+    const lead = await loginAgent('lead@test.dev');
+    const created = await lead.post('/api/tasks').send({
+      title: 'Live eviction test task',
+      description: '',
+      departmentId: dept.id,
+      assigneeIds: [m1row.id, m2row.id],
+    });
+    expect(created.status).toBe(200);
+    const evictTaskId: string = created.body.task.id;
+
+    // Both members join the discussion room.
+    const c1 = connect({ cookie: member1Cookie });
+    await waitFor(onceEvent(c1, 'connect'), 5000, 'connect');
+    const c2 = connect({ cookie: member2Cookie });
+    await waitFor(onceEvent(c2, 'connect'), 5000, 'connect');
+    for (const c of [c1, c2]) {
+      const ack = waitFor(
+        new Promise<{ ok: boolean }>((resolve) =>
+          c.emit(SOCKET_EVENTS.TASK_JOIN, { taskId: evictTaskId }, (response: { ok: boolean }) => resolve(response))
+        ),
+        5000,
+        'task:join ack'
+      );
+      expect(await ack).toEqual({ ok: true });
+    }
+    // let the joins settle
+    await new Promise((r) => setTimeout(r, 150));
+
+    // member1 rejects their assignment over HTTP — the room must revoke them live.
+    const m1 = await loginAgent('member1@test.dev');
+    const res = await m1.post(`/api/tasks/${evictTaskId}/reject`).send({ reason: 'leaving this task' });
+    expect(res.status).toBe(200);
+
+    // Fire-and-forget eviction: give the hook a moment, then prove the room split.
+    await new Promise((r) => setTimeout(r, 600));
+    let leaked = false;
+    c1.on(SOCKET_EVENTS.TASK_MESSAGE_NEW, () => {
+      leaked = true;
+    });
+    const stillReceives = onceEvent(c2, SOCKET_EVENTS.TASK_MESSAGE_NEW);
+    sdcIo.to(`task:${evictTaskId}`).emit(SOCKET_EVENTS.TASK_MESSAGE_NEW, { message: { id: 'm-after-reject' } });
+    const payload = (await waitFor(stillReceives, 5000, 'member2 still receives')) as { message: { id: string } };
+    expect(payload.message.id).toBe('m-after-reject');
+    await new Promise((r) => setTimeout(r, 400));
+    expect(leaked).toBe(false);
+
+    // Re-joining is refused too (join-time check now says no — consistent with HTTP 403).
+    const reack = waitFor(
+      new Promise<{ ok: boolean }>((resolve) =>
+        c1.emit(SOCKET_EVENTS.TASK_JOIN, { taskId: evictTaskId }, (response: { ok: boolean }) => resolve(response))
+      ),
+      5000,
+      'task:join re-ack'
+    );
+    expect(await reack).toEqual({ ok: false });
   });
 });

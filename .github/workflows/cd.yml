@@ -117,4 +117,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Poll the deployed instance's /api/health endpoint
-        run: node scripts/health-check.mjs "${{ inputs.base_url }}"
+        # The input travels via ENV, never via ${{ }} interpolation into the shell —
+        # a value containing quotes/$(...) must not become runner script injection.
+        # (health-check.mjs reads BASE_URL when no CLI argument is given.)
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+        run: node scripts/health-check.mjs

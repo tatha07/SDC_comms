@@ -16,8 +16,8 @@ function requireUser(req: Request): AuthUser {
 }
 
 const createSchema = z.object({
-  title: z.string().min(1, 'Title is required'),
-  body: z.string().min(1, 'Body is required'),
+  title: z.string().min(1, 'Title is required').max(200, 'Title is too long (200 characters max)'),
+  body: z.string().min(1, 'Body is required').max(10_000, 'Body is too long (10000 characters max)'),
   pinned: z.boolean().optional(),
   departmentId: z.string().nullable().default(null),
 });

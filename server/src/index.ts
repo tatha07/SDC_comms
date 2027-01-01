@@ -4,8 +4,8 @@ import { createApp } from './app';
 import { env } from './env';
 import { prisma } from './db';
 import { setUserEmitter } from './services/notifications.service';
-import { setRealtimeEmitters } from './services/realtime.service';
-import { createSocketServer } from './sockets';
+import { setRealtimeEmitters, setTaskRoomEvictor } from './services/realtime.service';
+import { createSocketServer, createTaskRoomEvictor } from './sockets';
 import { startDeadlineScanner } from './services/deadlineScanner.service';
 
 function main(): void {
@@ -23,6 +23,9 @@ function main(): void {
     (taskId, event, payload) => io.to(`task:${taskId}`).emit(event, payload),
     (event, payload) => io.emit(event, payload)
   );
+  // Losing participant status (rejection / assignee removal / coordinator change)
+  // must also revoke LIVE task-room membership, not just future HTTP access.
+  setTaskRoomEvictor(createTaskRoomEvictor(io));
 
   startDeadlineScanner();
 

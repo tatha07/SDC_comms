@@ -61,20 +61,25 @@ export default function Login() {
           <Button variant="primary" block type="submit" loading={busy} style={{ marginTop: 8 }}>Log in</Button>
         </form>
 
-        <div className="demo-accounts">
-          <div className="demo-title">Demo accounts (seeded database)</div>
-          {DEMO_ACCOUNTS.map((a) => (
-            <button key={a.email} className="demo-account-btn" disabled={busy}
-              onClick={(e) => submit(e, { email: a.email, password: 'password123' })}>
-              <Icons.user />
-              <span>
-                <div style={{ fontWeight: 600 }}>{a.label}</div>
-                <div className="muted small">{a.email} · {a.desc}</div>
-              </span>
-              <span className="demo-role">password123</span>
-            </button>
-          ))}
-        </div>
+        {/* Dev-only quick-select (DECISIONS.md #2): seeded demo credentials must never
+            ship in production bundles — vite replaces import.meta.env.DEV with `false`
+            during `vite build`, so this block is tree-shaken out of dist entirely. */}
+        {import.meta.env.DEV && (
+          <div className="demo-accounts">
+            <div className="demo-title">Demo accounts (seeded database — dev only)</div>
+            {DEMO_ACCOUNTS.map((a) => (
+              <button key={a.email} className="demo-account-btn" disabled={busy}
+                onClick={(e) => submit(e, { email: a.email, password: 'password123' })}>
+                <Icons.user />
+                <span>
+                  <div style={{ fontWeight: 600 }}>{a.label}</div>
+                  <div className="muted small">{a.email} · {a.desc}</div>
+                </span>
+                <span className="demo-role">password123</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

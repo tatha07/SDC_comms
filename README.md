@@ -184,6 +184,20 @@ Runtime hardening applied in every environment (see `server/src/tests/security.t
 - Socket handshakes must carry a valid signed session cookie whose user still exists;
   every failure path answers `Unauthorized` immediately (no hanging handshakes), and
   rejected handshakes are logged with a reason code.
+- Login responses are **timing-equalized**: unknown emails burn the same bcrypt cost as
+  wrong passwords, so response latency cannot reveal which emails have accounts.
+- Losing task participation (assignment rejected/removed, coordinator cleared) revokes
+  **live** Socket.IO room membership after the commit — a revoked member stops receiving
+  discussion events on already-open sockets, not just on the next HTTP request.
+- Placeholder-shaped `SESSION_SECRET`s (`change-me-…`, `example…`, anything containing
+  "password") are rejected at production boot even when long enough — the example env
+  file's old placeholder passed every check and was public in this repository.
+- User-input length caps everywhere (titles 200, descriptions/notes ≤10000, message
+  bodies 2000, id lists ≤100, tag names 60, tag colors must be hex) — authenticated
+  users cannot bloat club-wide lists, activity feeds, or notification bodies.
+- `POST /api/auth/change-password` (current password required, same rate limiter as
+  login) lets provisioned users replace the seeded demo password — until now a deployed
+  account was stuck with a publicly known credential forever.
 
 **Behind a reverse proxy (nginx & co.):** set `TRUST_PROXY=1` and forward
 `X-Forwarded-For` + `X-Forwarded-Proto`. Without it, `req.ip` is the proxy address — every
@@ -208,6 +222,13 @@ The one-command setup paths from the repository root (they install everything fi
 npm run setup        # install-all → generate BOTH clients → db:push → db:seed (PostgreSQL)
 npm run setup:demo   # install-all → generate BOTH clients → demo:push → demo:seed (SQLite demo.db)
 ```
+
+> **Never run `db:seed` against a production database.** The seed creates demo accounts
+> with the publicly documented password `password123` (§9). Production accounts must be
+> provisioned directly in the database with strong, unique passwords — members can then
+> change their own via `POST /api/auth/change-password`. Production also requires
+> `NODE_ENV=production` (see the environment checklist in §8) so the fail-fast
+> configuration gate runs at boot.
 
 The product runs on PostgreSQL — create a database (any name, e.g. `sdc_workspace`) in your
 Postgres instance, point `server/.env` `DATABASE_URL` at it, then run `npm run setup` from the
@@ -253,6 +274,12 @@ npm run dev:demo            # [api] dev server on SQLite demo.db + [web] Vite
 ## 9. Demo accounts (seeded)
 
 Password for every account: **`password123`**
+
+These accounts exist for local development and demo data only — the login page's
+quick-select buttons appear in dev builds only and are compiled out of production
+bundles. Any real deployment must not keep seeded credentials: provision accounts with
+unique passwords, or have each user change theirs via `POST /api/auth/change-password`
+immediately after first login.
 
 | Email | Role |
 |---|---|

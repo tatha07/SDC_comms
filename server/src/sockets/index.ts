@@ -228,3 +228,38 @@ export function registerSocketHandlers(io: SdcIoServer): void {
     });
   });
 }
+
+// ---------------------------------------------------------------------------
+// Room revocation — losing participant status must revoke LIVE room membership
+// ---------------------------------------------------------------------------
+
+/**
+ * Builds the room-eviction hook wired into realtime.service at boot (src/index.ts).
+ * `task:join` authorizes ONCE at join time; without revocation a just-rejected
+ * assignee keeps receiving the discussion on an already-open socket until
+ * disconnect (DECISIONS.md #8: rejected assignees lose access). This closes that
+ * gap: after a mutation that may drop a user's participant status, the route calls
+ * the hook, which re-checks participation against FRESH DB state and removes every
+ * live socket of that user from the room. Users who remain participants under
+ * another capacity (creator, department lead) are re-checked and kept.
+ */
+export function createTaskRoomEvictor(io: SdcIoServer): (taskId: string, userId: string) => Promise<void> {
+  return async (taskId: string, userId: string): Promise<void> => {
+    const room = `task:${taskId}`;
+    const sockets = await io.in(room).fetchSockets();
+    const mine = sockets.filter((s) => s.data.userId === userId);
+    if (mine.length === 0) return;
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, role: true, departmentId: true },
+    });
+    let allowed = false;
+    if (dbUser) {
+      const user = { id: dbUser.id, role: dbUser.role, departmentId: dbUser.departmentId } as AuthUser;
+      allowed = await isTaskParticipant(user, taskId);
+    }
+    if (allowed) return;
+    for (const s of mine) s.leave(room);
+  };
+}

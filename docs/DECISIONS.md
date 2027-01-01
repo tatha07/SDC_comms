@@ -9,7 +9,11 @@ sensible behaviour and documented it here so the product owner can change it lat
    authority.) The department is just membership data.
 2. **No account-creation hierarchy in V1** — no public registration, no role admin UI.
    Accounts exist only via the seed script / DB provisioning. Login page includes demo
-   account quick-select purely for local development.
+   account quick-select purely for local development, and the panel is compiled OUT of
+   production builds (`import.meta.env.DEV` gate — `vite build` tree-shakes it away), so
+   the seeded demo password is never advertised on a deployed login screen. A
+   `POST /api/auth/change-password` endpoint lets provisioned users replace the seeded
+   demo password (there is intentionally still no self-service account creation).
 3. **Auto submit-for-review when a task has no subtasks** — for individual / group tasks
    without subtasks, when every ACTIVE assignment is SUBMITTED the task automatically
    becomes UNDER_REVIEW (the original assigner is notified). Tasks WITH subtasks require
@@ -27,8 +31,10 @@ sensible behaviour and documented it here so the product owner can change it lat
    status, per the brief.
 8. **Discussion visibility** — participants are: original assigner, active assignees,
    coordinator, subtask assignees (subset of assignees), and the task's department
-   lead/co-lead. Rejected assignees lose access. This is the "authorized leadership where
-   appropriate" interpretation. (The former MANAGEMENT club-wide oversight clause was removed
+   lead/co-lead. Rejected assignees lose access — over HTTP immediately (every request
+   re-checks), and over Socket.IO the server evicts their live sockets from the task
+   room after the rejecting mutation commits (see CONTRACT.md → Socket.IO). This is the
+   "authorized leadership where appropriate" interpretation. (The former MANAGEMENT club-wide oversight clause was removed
    with the role — see #20.)
 9. **Mentions** — plain-text `@Full Name` exact match among task participants triggers a
    mention notification for that user only. No rich editor in V1.
