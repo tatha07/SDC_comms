@@ -23,10 +23,10 @@ function emitTaskRefresh(taskId: string): void {
 }
 
 const patchSubtaskSchema = z.object({
-  title: z.string().min(1, 'Subtask title is required').optional(),
-  description: z.string().optional(),
+  title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)').optional(),
+  description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
   deadline: z.union([isoDateSchema, z.null()]).optional(),
-  assigneeId: z.string().nullish(),
+  assigneeId: z.string().max(200, 'Invalid user id').nullish(),
 });
 
 // PATCH /:id — coordinator or task creator. Reassignment must stay within the
@@ -78,6 +78,9 @@ router.delete('/:id', aw(async (req, res) => {
 // CHANGES_REQUESTED → SUBMITTED). Notifies coordinator + creator, then runs the
 // parent auto-in-progress rule. Conditional UPDATE: a duplicate/concurrent submit
 // succeeds exactly once — the loser gets 409, never a second notification set.
+// The assigneeId is PINNED in the conditional UPDATE: a submit racing a concurrent
+// reassignment only lands while the caller is STILL the assignee — a stale caller
+// gets 403, never submits someone else's freshly reassigned subtask.
 router.post('/:id/submit', aw(async (req, res) => {
   const user = requireUser(req);
   const sub = await getSubtaskOr404(req.params.id);
@@ -88,11 +91,21 @@ router.post('/:id/submit', aw(async (req, res) => {
 
   const notificationRows = await prisma.$transaction(async (tx) => {
     const moved = await tx.subtask.updateMany({
-      where: { id: sub.id, status: { in: ['ASSIGNED', 'IN_PROGRESS', 'CHANGES_REQUESTED'] } },
+      where: {
+        id: sub.id,
+        assigneeId: user.id,
+        status: { in: ['ASSIGNED', 'IN_PROGRESS', 'CHANGES_REQUESTED'] },
+      },
       data: { status: 'SUBMITTED' },
     });
     if (moved.count === 0) {
-      const fresh = await tx.subtask.findUnique({ where: { id: sub.id }, select: { status: true } });
+      const fresh = await tx.subtask.findUnique({
+        where: { id: sub.id },
+        select: { status: true, assigneeId: true },
+      });
+      if (fresh && fresh.assigneeId !== user.id) {
+        throw httpError(403, 'You are no longer the assignee of this subtask');
+      }
       throw httpError(409, `Subtask cannot be submitted from status ${fresh?.status ?? sub.status}`);
     }
     await logActivity(tx, sub.taskId, user.id, 'SUBTASK_SUBMITTED', `Subtask submitted: ${sub.title}`);
@@ -136,7 +149,9 @@ router.post('/:id/accept', aw(async (req, res) => {
   res.json({ subtask: serializeSubtask(await getSubtaskOr404(sub.id)) });
 }));
 
-const subtaskChangesSchema = z.object({ note: z.string().min(1, 'A note is required') });
+const subtaskChangesSchema = z.object({
+  note: z.string().min(1, 'A note is required').max(2000, 'Note is too long (2000 characters max)'),
+});
 
 // POST /:id/request-changes — coordinator or creator; SUBMITTED → CHANGES_REQUESTED
 // with a note that is logged and sent to the subtask assignee (exactly once).

@@ -75,11 +75,12 @@ export async function sendTaskAssignmentEmails(userIds: string[], task: Assignme
     if (t) {
       try {
         await t.sendMail({ to: user.email, subject, text: body, from: env.smtp.from });
-        sentEmails.push({ to: user.email, subject });
       } catch (e) {
         console.error('[email] send failed', (e as Error).message);
       }
     } else if (mocked) {
+      // Test-mode delivery log ONLY: recording production SMTP sends here would grow
+      // the array for the life of the process (unbounded memory).
       sentEmails.push({ to: user.email, subject });
     } else {
       console.log(`EMAIL_SKIPPED (no SMTP configured) to=${user.email} subject="${subject}"`);

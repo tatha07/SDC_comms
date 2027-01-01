@@ -53,9 +53,13 @@ router.get('/', aw(async (req, res) => {
 }));
 
 const createProjectSchema = z.object({
-  name: z.string().min(1, 'Project name is required'),
-  description: z.string().optional().transform((v) => v ?? ''),
-  departmentId: z.string().min(1, 'Department is required'),
+  name: z.string().min(1, 'Project name is required').max(200, 'Project name is too long (200 characters max)'),
+  description: z
+    .string()
+    .max(10_000, 'Description is too long (10000 characters max)')
+    .optional()
+    .transform((v) => v ?? ''),
+  departmentId: z.string().min(1, 'Department is required').max(200, 'Invalid department id'),
   deadline: isoDateSchema.optional(),
 });
 
@@ -83,7 +87,7 @@ router.post('/', aw(async (req, res) => {
 }));
 
 const milestoneSchema = z.object({
-  title: z.string().min(1, 'Milestone title is required'),
+  title: z.string().min(1, 'Milestone title is required').max(200, 'Milestone title is too long (200 characters max)'),
   dueDate: isoDateSchema.optional(),
 });
 

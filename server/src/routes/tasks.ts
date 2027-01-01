@@ -7,7 +7,7 @@ import { NOTIFICATION_TYPES, SOCKET_EVENTS, TASK_STATUSES } from '../lib/constan
 import { taskCardDTO } from '../lib/serialize';
 import { createNotifications, emitNotificationRows } from '../services/notifications.service';
 import { sendTaskAssignmentEmails } from '../services/email.service';
-import { pushToTask, pushToAll } from '../services/realtime.service';
+import { pushToTask, pushToAll, evictUserFromTaskRoom } from '../services/realtime.service';
 import {
   requireUser,
   isoDateSchema,
@@ -34,23 +34,31 @@ import type { Notification as NotificationRow } from '../generated/client';
 const router = Router();
 
 const createTaskSchema = z.object({
-  title: z.string().min(1, 'Title is required'),
-  description: z.string().optional().transform((v) => v ?? ''),
-  departmentId: z.string().min(1, 'Department is required'),
+  title: z.string().min(1, 'Title is required').max(200, 'Title is too long (200 characters max)'),
+  description: z
+    .string()
+    .max(10_000, 'Description is too long (10000 characters max)')
+    .optional()
+    .transform((v) => v ?? ''),
+  departmentId: z.string().min(1, 'Department is required').max(200, 'Invalid department id'),
   deadline: isoDateSchema.optional(),
-  tagIds: z.array(z.string()).optional(),
-  assigneeIds: z.array(z.string()).min(1, 'At least one assignee is required'),
-  coordinatorId: z.string().nullish(),
-  projectId: z.string().nullish(),
+  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
+  assigneeIds: z
+    .array(z.string().max(200, 'Invalid user id'))
+    .min(1, 'At least one assignee is required')
+    .max(100, 'Too many assignees (100 max)'),
+  coordinatorId: z.string().max(200, 'Invalid user id').nullish(),
+  projectId: z.string().max(200, 'Invalid project id').nullish(),
   subtasks: z
     .array(
       z.object({
-        title: z.string().min(1, 'Subtask title is required'),
-        description: z.string().optional(),
-        assigneeId: z.string().nullish(),
+        title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)'),
+        description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
+        assigneeId: z.string().max(200, 'Invalid user id').nullish(),
         deadline: isoDateSchema.optional(),
       }),
     )
+    .max(100, 'Too many subtasks (100 max)')
     .optional(),
 });
 
@@ -263,12 +271,12 @@ router.get('/:id', aw(async (req, res) => {
 }));
 
 const patchTaskSchema = z.object({
-  title: z.string().min(1, 'Title is required').optional(),
-  description: z.string().optional(),
+  title: z.string().min(1, 'Title is required').max(200, 'Title is too long (200 characters max)').optional(),
+  description: z.string().max(10_000, 'Description is too long (10000 characters max)').optional(),
   deadline: z.union([isoDateSchema, z.null()]).optional(),
-  tagIds: z.array(z.string()).optional(),
-  departmentId: z.string().optional(),
-  projectId: z.union([z.string(), z.null()]).optional(),
+  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
+  departmentId: z.string().max(200, 'Invalid department id').optional(),
+  projectId: z.union([z.string().max(200, 'Invalid project id'), z.null()]).optional(),
 });
 
 // PATCH /:id — creator only. tagIds replaces the whole set; deadline may be null.
@@ -349,7 +357,10 @@ router.delete('/:id', aw(async (req, res) => {
 }));
 
 const addAssigneesSchema = z.object({
-  userIds: z.array(z.string()).min(1, 'At least one user id is required'),
+  userIds: z
+    .array(z.string().max(200, 'Invalid user id'))
+    .min(1, 'At least one user id is required')
+    .max(100, 'Too many users (100 max)'),
 });
 
 // POST /:id/assignees — creator only. New assignees get in-app notification + email.
@@ -419,6 +430,8 @@ router.post('/:id/assignees', aw(async (req, res) => {
 
 // DELETE /:id/assignees/:userId — creator only; the removed user's subtasks become
 // unassigned (atomically, same tx). The coordinator must be cleared first (409 otherwise).
+// Post-commit, the removed user's LIVE task-room sockets are revoked (re-checked —
+// they stay if they are still a participant as creator/department lead).
 router.delete('/:id/assignees/:userId', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
@@ -435,15 +448,20 @@ router.delete('/:id/assignees/:userId', aw(async (req, res) => {
     await tx.subtask.updateMany({ where: { taskId: task.id, assigneeId: userId }, data: { assigneeId: null } });
     await logActivity(tx, task.id, user.id, 'ASSIGNMENT_REMOVED', `Assignee removed: ${removed?.name ?? userId}`);
   });
+  // Best-effort room revocation — never fails the committed removal.
+  evictUserFromTaskRoom(task.id, userId).catch((err) => console.error('[realtime] task room eviction failed', err));
   const fresh = await getTaskOr404(task.id);
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
-const coordinatorSchema = z.object({ coordinatorId: z.string().nullable() });
+const coordinatorSchema = z.object({ coordinatorId: z.string().max(200, 'Invalid user id').nullable() });
 
 // PUT /:id/coordinator — the original assigner OR a LEAD/CO_LEAD of the task's
 // department (they may change OR abolish — coordinatorId null — the assigner they
-// designated); non-null must be an ACTIVE assignment.
+// designated); non-null must be an ACTIVE assignment. The ACTIVE check is a CONDITIONAL
+// UPDATE inside the transaction: a concurrent rejection/removal of that assignment
+// cannot install a REJECTED coordinator (the pre-read snapshot alone never authorizes
+// the write — same pattern as the other state-machine transitions).
 router.put('/:id/coordinator', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
@@ -458,7 +476,18 @@ router.put('/:id/coordinator', aw(async (req, res) => {
     coordinatorName = assignment.user.name;
   }
   const notificationRows = await prisma.$transaction(async (tx) => {
-    await tx.task.update({ where: { id: task.id }, data: { coordinatorId: input.coordinatorId } });
+    if (input.coordinatorId) {
+      // Real guard: the write only lands while the assignment is STILL ACTIVE.
+      const moved = await tx.task.updateMany({
+        where: { id: task.id, assignments: { some: { userId: input.coordinatorId, status: 'ACTIVE' } } },
+        data: { coordinatorId: input.coordinatorId },
+      });
+      if (moved.count === 0) {
+        throw httpError(400, 'Coordinator must be an active assignee of the task');
+      }
+    } else {
+      await tx.task.update({ where: { id: task.id }, data: { coordinatorId: null } });
+    }
     await logActivity(
       tx,
       task.id,
@@ -477,6 +506,14 @@ router.put('/:id/coordinator', aw(async (req, res) => {
     });
   });
   emitNotificationRows(notificationRows);
+  // The PREVIOUS coordinator may have just lost their last participation capacity
+  // (coordinator alone) — revoke their live room membership (re-checked; kept if
+  // they remain a participant some other way). Best-effort, post-commit.
+  if (task.coordinatorId && task.coordinatorId !== input.coordinatorId) {
+    evictUserFromTaskRoom(task.id, task.coordinatorId).catch((err) =>
+      console.error('[realtime] task room eviction failed', err)
+    );
+  }
   const fresh = await getTaskOr404(task.id);
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
@@ -599,7 +636,9 @@ router.post('/:id/approve', aw(async (req, res) => {
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
-const requestChangesSchema = z.object({ note: z.string().min(1, 'A note is required') });
+const requestChangesSchema = z.object({
+  note: z.string().min(1, 'A note is required').max(2000, 'Note is too long (2000 characters max)'),
+});
 
 // POST /:id/request-changes — creator only, from UNDER_REVIEW. Subtask-less tasks get
 // their SUBMITTED assignments reset to ACTIVE so members can rework and resubmit.
@@ -645,11 +684,18 @@ router.post('/:id/request-changes', aw(async (req, res) => {
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
-const rejectSchema = z.object({ reason: z.string().min(3, 'Rejection reason must be at least 3 characters') });
+const rejectSchema = z.object({
+  reason: z
+    .string()
+    .min(3, 'Rejection reason must be at least 3 characters')
+    .max(2000, 'Rejection reason is too long (2000 characters max)'),
+});
 
 // POST /:id/reject — a member rejects their own assignment (coordinator cannot).
 // The rejecter's subtasks become unassigned; the task itself continues for others.
-// Conditional UPDATE on the assignment guarantees exactly-one rejection.
+// Conditional UPDATE on the assignment guarantees exactly-one rejection. Post-commit
+// the rejecter's LIVE task-room sockets are revoked — DECISIONS.md #8: rejected
+// assignees lose discussion access, and that must hold for the socket channel too.
 router.post('/:id/reject', aw(async (req, res) => {
   const user = requireUser(req);
   const task = await getTaskOr404(req.params.id);
@@ -687,6 +733,9 @@ router.post('/:id/reject', aw(async (req, res) => {
   });
 
   emitNotificationRows(notificationRows);
+  // Best-effort room revocation — the evictor re-checks, so a rejecter who remains a
+  // participant (creator / department lead) keeps their live membership.
+  evictUserFromTaskRoom(task.id, user.id).catch((err) => console.error('[realtime] task room eviction failed', err));
   const fresh = await getTaskOr404(task.id);
   emitTaskUpdate(fresh);
   res.json({ task: serializeDetail(fresh, user.id) });
@@ -733,11 +782,11 @@ router.post('/:id/read', aw(async (req, res) => {
 }));
 
 const createSubtaskSchema = z.object({
-  title: z.string().min(1, 'Subtask title is required'),
-  description: z.string().optional(),
-  assigneeId: z.string().nullish(),
+  title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)'),
+  description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
+  assigneeId: z.string().max(200, 'Invalid user id').nullish(),
   deadline: isoDateSchema.optional(),
-  tagIds: z.array(z.string()).optional(),
+  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
 });
 
 // POST /:id/subtasks — coordinator or task creator. The assignee must be an ACTIVE
@@ -763,6 +812,23 @@ router.post('/:id/subtasks', aw(async (req, res) => {
     if (tagIds.length > 0) {
       const tags = await tx.tag.findMany({ where: { id: { in: tagIds } }, select: { id: true } });
       if (tags.length !== tagIds.length) throw httpError(400, 'One or more tags do not exist');
+    }
+    if (input.assigneeId) {
+      // ACTIVE-assignee gate enforced as a CONDITIONAL UPDATE (the repo's exactly-once
+      // pattern), not a re-read: under READ COMMITTED a plain findUnique is still
+      // check-then-act — a concurrent rejection could commit between the read and this
+      // create, stranding a subtask on a just-REJECTED member. The same-value UPDATE
+      // takes the row lock, serializing against the in-flight reject/remove: count===0
+      // means the assignment is no longer ACTIVE → 403 and the whole create rolls back.
+      // (A rejection that waits for our lock commits AFTER us — and its null-out of the
+      // member's subtasks then covers this subtask too, keeping the state consistent.)
+      const still = await tx.taskAssignment.updateMany({
+        where: { taskId: task.id, userId: input.assigneeId, status: 'ACTIVE' },
+        data: { status: 'ACTIVE' },
+      });
+      if (still.count === 0) {
+        throw httpError(403, 'Subtask assignee must be an active assignee of the task');
+      }
     }
     const created = await tx.subtask.create({
       data: {

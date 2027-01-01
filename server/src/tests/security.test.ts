@@ -1,7 +1,7 @@
 // Phase 3 security hardening tests: production env fail-fast validation (S1),
 // session cookie flags (S2), security headers + JSON 404 (S6/S7), and the error
 // middleware's no-stack-trace contract.
-import { describe, it, expect, vi, beforeAll } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest';
 import express from 'express';
 import cookieSession from 'cookie-session';
 import request from 'supertest';
@@ -10,7 +10,8 @@ import { DEV_SESSION_SECRET, validateProductionEnv } from '../env';
 import { buildSessionOptions } from '../lib/session';
 import { createSecurityHeadersMiddleware } from '../app';
 import { errorMiddleware, httpError } from '../lib/errors';
-import { app, resetDb, seedTestUsers } from './helpers';
+import { loginLimiter } from '../lib/rate-limit';
+import { app, resetDb, seedTestUsers, loginAgent } from './helpers';
 
 beforeAll(async () => {
   await resetDb();
@@ -41,6 +42,32 @@ describe('validateProductionEnv (S1)', () => {
     expect(() => validateProductionEnv({ ...validProduction, sessionSecret: 'short-secret' })).toThrow(
       /SESSION_SECRET must be at least 32 characters/
     );
+  });
+
+  it('rejects the public .env.example placeholder even though it is long enough to pass the length rule', () => {
+    // 'change-me-to-a-long-random-string' is 33 chars and public in the repo — an
+    // exact copy-paste of the example file must not boot a production server.
+    expect(() =>
+      validateProductionEnv({ ...validProduction, sessionSecret: 'change-me-to-a-long-random-string' })
+    ).toThrow(/SESSION_SECRET looks like a public placeholder/);
+  });
+
+  it('rejects other placeholder-shaped secrets (example/test/password variants)', () => {
+    for (const secret of [
+      'example-session-secret-aaaaaaaaaaaaaaaaaaaa',
+      'test-secret-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      'super-secret-password-aaaaaaaaaaaaaaaaaaaaaa',
+    ]) {
+      expect(() => validateProductionEnv({ ...validProduction, sessionSecret: secret })).toThrow(
+        /SESSION_SECRET looks like a public placeholder/
+      );
+    }
+  });
+
+  it('accepts a generated random secret (no placeholder shape)', () => {
+    expect(() =>
+      validateProductionEnv({ ...validProduction, sessionSecret: 'kX9mP2vQ7nL4wE8zR5tY3uI6oJ1bH5gF' })
+    ).not.toThrow();
   });
 
   it('throws on a file: SQLite DATABASE_URL', () => {
@@ -293,5 +320,82 @@ describe('CSRF double-submit token (opt-in x-csrf-token path)', () => {
       .post('/api/auth/logout')
       .set('Cookie', login.headers['set-cookie'] ?? []);
     expect(res.status).toBe(204);
+  });
+});
+
+describe('POST /api/auth/change-password', () => {
+  // member3 is otherwise unused in this file; failures here must not poison the
+  // shared login limiter for other tests (each attempt charges the per-IP bucket).
+  beforeEach(() => loginLimiter.clear());
+
+  it('requires authentication (401 without a session)', async () => {
+    const res = await request(app).post('/api/auth/change-password').send({
+      currentPassword: 'password123',
+      newPassword: 'brand-new-password-1',
+    });
+    expect(res.status).toBe(401);
+  });
+
+  it('rejects a wrong current password (401, nothing changes)', async () => {
+    const agent = await loginAgent('member3@test.dev');
+    const res = await agent.post('/api/auth/change-password').send({
+      currentPassword: 'wrong-current-password',
+      newPassword: 'brand-new-password-1',
+    });
+    expect(res.status).toBe(401);
+    expect(res.body.error).toBe('Current password is incorrect');
+    // old password still works
+    const relogin = await request(app).post('/api/auth/login').send({ email: 'member3@test.dev', password: 'password123' });
+    expect(relogin.status).toBe(200);
+  });
+
+  it('rejects weak and unchanged new passwords (400)', async () => {
+    const agent = await loginAgent('member3@test.dev');
+    const weak = await agent.post('/api/auth/change-password').send({
+      currentPassword: 'password123',
+      newPassword: 'short',
+    });
+    expect(weak.status).toBe(400);
+    expect(weak.body.error).toContain('at least 8 characters');
+
+    const same = await agent.post('/api/auth/change-password').send({
+      currentPassword: 'password123',
+      newPassword: 'password123',
+    });
+    expect(same.status).toBe(400);
+    expect(same.body.error).toContain('must be different');
+  });
+
+  it('changes the password: old credentials stop working, new ones work, csrf token rotates', async () => {
+    const agent = await loginAgent('member3@test.dev');
+    const before = await agent.get('/api/auth/me');
+    const res = await agent.post('/api/auth/change-password').send({
+      currentPassword: 'password123',
+      newPassword: 'member3-new-password-xyz',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.ok).toBe(true);
+    expect(typeof res.body.csrfToken).toBe('string');
+    expect(res.body.csrfToken).not.toBe(before.body.csrfToken);
+
+    // The same session keeps working and sees the ROTATED csrf token.
+    const after = await agent.get('/api/auth/me');
+    expect(after.status).toBe(200);
+    expect(after.body.csrfToken).toBe(res.body.csrfToken);
+
+    // Old password is dead; new password logs in.
+    const oldLogin = await request(app).post('/api/auth/login').send({ email: 'member3@test.dev', password: 'password123' });
+    expect(oldLogin.status).toBe(401);
+    const newLogin = await request(app).post('/api/auth/login').send({ email: 'member3@test.dev', password: 'member3-new-password-xyz' });
+    expect(newLogin.status).toBe(200);
+
+    // Restore the seed password so later assertions in this file see a pristine user.
+    const restore = await agent.post('/api/auth/change-password').send({
+      currentPassword: 'member3-new-password-xyz',
+      newPassword: 'password123',
+    });
+    expect(restore.status).toBe(200);
+    const finalLogin = await request(app).post('/api/auth/login').send({ email: 'member3@test.dev', password: 'password123' });
+    expect(finalLogin.status).toBe(200);
   });
 });

@@ -41,7 +41,7 @@ function messageDTO(m: MessageRow) {
 
 const createSchema = z.object({
   body: z.string().min(1, 'Message body is required').max(2000, 'Message body is too long (2000 characters max)'),
-  parentId: z.string().optional().nullable(),
+  parentId: z.string().max(100, 'Parent message id is too long').optional().nullable(),
 });
 
 function escapeRegex(value: string): string {

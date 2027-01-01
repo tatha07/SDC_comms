@@ -39,6 +39,25 @@ export interface ProductionEnvInput {
 }
 
 /**
+ * Placeholder-shaped SESSION_SECRETs that must never pass the production gate. The
+ * old example file shipped `SESSION_SECRET=change-me-to-a-long-random-string` (33
+ * chars) — long enough to satisfy the length rule, public in the repo, and an exact
+ * copy-paste of it would have booted a forgeable-session production server. The
+ * patterns are prefix/keyword heuristics; a real `openssl rand` value cannot match.
+ */
+const PLACEHOLDER_SECRET_PATTERNS: RegExp[] = [
+  /^change[-_ ]?me/i,
+  /^(placeholder|example|sample|dummy|test)/i,
+  /^session[-_ ]?secret[.!?]?$/i,
+  /^secret[.!?]?$/i,
+  /password/i,
+];
+
+export function isPlaceholderSecret(secret: string): boolean {
+  return PLACEHOLDER_SECRET_PATTERNS.some((p) => p.test(secret));
+}
+
+/**
  * Pure production configuration check (S1): collects EVERY violation and throws one
  * actionable Error listing each, so a misconfigured deployment fails fast at boot
  * instead of silently running forgeable sessions / a SQLite file as its product DB.
@@ -65,6 +84,14 @@ export function validateProductionEnv(input: ProductionEnvInput): void {
     // its length): anything derived from process.env is taint that reaches this clear-text log.
     violations.push(
       'SESSION_SECRET must be at least 32 characters to resist brute-forcing the cookie signature.'
+    );
+  }
+  if (secret && secret.length >= 32 && isPlaceholderSecret(secret)) {
+    // Same no-echo rule as above: report the shape of the problem, never the value.
+    violations.push(
+      'SESSION_SECRET looks like a public placeholder (change-me/example/…), not a generated ' +
+        'random value — anyone who has read this repository could forge session cookies. ' +
+        'Generate a real one, e.g.: openssl rand -base64 48'
     );
   }
 

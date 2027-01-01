@@ -97,12 +97,20 @@ Parent task NEVER auto-completes. Only the original assigner's approval complete
 
 Error shape: `{ "error": "message" }` with status 400/401/403/404/409. Validation via zod → 400 with the first issue message.
 
+Input limits enforced on every write (zod → 400): titles/names ≤ 200 chars, descriptions ≤ 10000,
+notes/reasons/message bodies ≤ 2000, tag names ≤ 60, ids ≤ 200, id/tag/assignee lists ≤ 100 items,
+tag colors must be 6-digit hex (`#rrggbb`).
+
 Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 
 ### Auth
-- `POST /auth/login` `{email, password}` → `200 {user: UserDTO}`; sets session
+- `POST /auth/login` `{email, password}` → `200 {user: UserDTO}`; sets session. Unknown
+  emails burn the same bcrypt cost as wrong passwords (timing-equalized — no account
+  enumeration by response latency); failures charge the login rate limiter (per IP + per email).
+- `POST /auth/change-password` (session required) `{currentPassword, newPassword (8..200 chars, must differ)}` → `200 {ok: true, csrfToken}`; wrong current password → 401
+  and charges the same rate limiter. The session's CSRF token rotates on success.
 - `POST /auth/logout` → `204`
-- `GET /auth/me` → `200 {user: UserDTO}` | 401
+- `GET /auth/me` → `200 {user: UserDTO, csrfToken}` | 401
 
 `UserDTO = {id, name, email, role, department: {id, name, slug}}`
 
@@ -110,7 +118,11 @@ Auth header: none — session cookie `sdc_session` (cookie-session, signed).
 - `GET /departments` → `{departments: Department[]}` (Department = {id, name, slug, description, _count?{tasks, users}})
 - `GET /users?departmentId=` → any authenticated user (club roster, no secrets) → `{users: UserDTO[]}` (no passwordHash)
 - `GET /tags` → `{tags: Tag[]}`
-- `POST /tags` leadership only `{name, color?}` → Tag
+- `POST /tags` leadership only `{name (1..60), color? (6-digit hex, e.g. #7c5cff)}` → Tag; a
+  case-insensitive duplicate name returns the existing tag. Exact-name concurrent creates
+  converge on one tag (the unique-constraint loser maps P2002 onto return-the-existing).
+  Accepted residual: the unique index is case-sensitive, so a concurrent case-VARIANT
+  race ('Urgent' vs 'urgent') can still produce two tags
 
 ### Tasks
 - `GET /tasks?departmentId=&status=&tagId=&q=&assigneeId=&mine=1&projectId=` → `{tasks: TaskCardDTO[]}`
@@ -192,6 +204,13 @@ Client connects with the session cookie (io() same-origin). Server: `io.use()` v
 Client → server:
 - `task:join {taskId}` — only task participants (discussion privacy). Ack `{ok}`.
 - `task:leave {taskId}`
+
+Room membership is REVOKED live: when a user loses participant status (assignment
+rejected or removed, coordinator cleared/replaced), the server removes their sockets
+from the room after the commit — re-checked against fresh DB state, so users who
+remain participants under another capacity (creator, department lead) keep their
+membership. A revoked member stops receiving `task:message:new`/`task:update`
+immediately instead of on next reconnect.
 
 Server → client:
 - `notification:new` `NotificationDTO` → room `user:{id}` (joined automatically at connect)
