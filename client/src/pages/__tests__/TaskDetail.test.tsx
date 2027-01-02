@@ -283,4 +283,41 @@ describe('TaskDetail — discussion tab stale-response guard (M7)', () => {
     expect(screen.queryByText('Loading discussion…')).not.toBeInTheDocument();
     expect(screen.queryByText(msgA.body)).not.toBeInTheDocument();
   });
+
+  it("drops the previous task's response that lands after navigation but BEFORE the new task's discussion is opened", async () => {
+    // The [id] reset effect used not to bump the generation, so a response for
+    // task A that landed while task B was on the OVERVIEW tab (its discussion
+    // not yet opened, no fresh load started) still owned the current
+    // generation and committed — painting A's conversation under B as soon as
+    // the tab opened, and leaving it there even if B's own load then failed.
+    const a = deferred<{ messages: MessageDTO[] }>();
+    const b = deferred<{ messages: MessageDTO[] }>();
+    stubFetch(twoTaskRoutes(a.promise, b.promise));
+    renderTwoTaskPage();
+    expect(await screen.findByText(taskA.title)).toBeInTheDocument();
+
+    // open A's discussion — its messages request hangs on the deferred…
+    await openDiscussion();
+
+    // …then navigate to task B and STAY on the overview tab: no fresh
+    // discussion load starts, so only the [id] reset can invalidate A's run
+    fireEvent.click(screen.getByRole('button', { name: `/tasks/${taskB.id}` }));
+    expect(await screen.findByText(taskB.title)).toBeInTheDocument();
+
+    // A's slow response lands while B's discussion has never been opened —
+    // it must be dropped: nothing of A's may exist anywhere in the document
+    await act(async () => { a.resolve({ messages: [msgA] }); });
+    await flushLater();
+    expect(screen.queryByText(msgA.body)).not.toBeInTheDocument();
+
+    // opening B's discussion now must start from a clean slate…
+    await openDiscussion();
+    expect(screen.getByText('Loading discussion…')).toBeInTheDocument();
+    expect(screen.queryByText(msgA.body)).not.toBeInTheDocument();
+
+    // …and B's own response commits normally
+    await act(async () => { b.resolve({ messages: [msgB] }); });
+    expect(await screen.findByText(msgB.body)).toBeInTheDocument();
+    expect(screen.queryByText(msgA.body)).not.toBeInTheDocument();
+  });
 });

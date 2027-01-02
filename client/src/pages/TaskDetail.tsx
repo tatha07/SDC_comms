@@ -384,13 +384,14 @@ export default function TaskDetail() {
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   // Request generation for the discussion loader (the useData pattern from
-  // hooks.ts): bumped on EVERY loadMessages run. Navigating task A → task B
-  // reuses this page component with a new id, and the [id] reset effect below
-  // clears messagesTried so the discussion tab re-opens with a fresh load that
-  // bumps the generation. Only the run that owns the current generation may
-  // commit state, so a slow response for a superseded query (the previous
-  // task's discussion) can never resolve late and paint that task's private
-  // conversation under the new task's title.
+  // hooks.ts): bumped on EVERY loadMessages run AND on navigation to a
+  // different task (the [id] reset effect below) — like useData, the bump must
+  // also happen when no new request is started, so an in-flight response for
+  // the PREVIOUS task can never commit, even if it lands before this task's
+  // discussion tab is ever opened. Only the run that owns the current
+  // generation may commit state, so a slow response for a superseded query
+  // can never resolve late and paint the previous task's private conversation
+  // under the new task's title.
   const messagesGen = useRef(0);
 
   /* modal + inline-action state */
@@ -418,6 +419,11 @@ export default function TaskDetail() {
     setSending(false);
     setSubtaskNote(null);
     setSubtaskDelete(null);
+    // Invalidate any discussion request still in flight for the PREVIOUS task:
+    // without this bump it would still own the current generation and could
+    // commit its (old task's) messages after the reset above — before this
+    // task's discussion tab is opened and a fresh load supersedes it.
+    messagesGen.current++;
   }, [id]);
 
   const loadMessages = useCallback(async () => {

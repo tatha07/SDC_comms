@@ -345,7 +345,7 @@ delivery) and the whole flow was exercised end-to-end in a browser walkthrough.
 ## 11. Build results
 
 - `server`: `npm run build` → clean `tsc` output + generated client into `dist/`
-- `client`: `npm run build` → Vite production bundle (~433 kB JS / 43 kB CSS; the boot screen adds the `motion` animation library)
+- `client`: `npm run build` → Vite production bundle (~320 kB JS / 39 kB CSS; the boot screen's `motion` animation library lives in a separate lazy-loaded chunk, ~135 kB, fetched only for the skippable boot splash)
 - `npx tsc --noEmit` clean on both packages; both test suites green (173 server + 55 client tests)
 
 ## 12. Known limitations / open decisions (product-owner input wanted)
