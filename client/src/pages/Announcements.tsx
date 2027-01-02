@@ -86,6 +86,12 @@ export default function Announcements() {
 
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
+    // Busy-guard, the sibling-form pattern (TaskCreate's `if (submitting) return`):
+    // Enter in a text input submits the form directly and bypasses the disabled
+    // Publish button, so without this a second POST /api/announcements can go
+    // out while the first is in flight — the department gets notified twice and
+    // announcements have no delete UI to clean up the duplicate.
+    if (posting) return;
     if (!title.trim() || !body.trim()) {
       setFormError('Title and body are required.');
       return;

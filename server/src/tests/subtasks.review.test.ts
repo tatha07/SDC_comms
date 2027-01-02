@@ -263,4 +263,70 @@ describe('subtask creation + review rules', () => {
     expect(await prisma.subtask.findUniqueOrThrow({ where: { id: subId } })).toMatchObject({ status: 'ACCEPTED' });
     expect(await prisma.taskActivity.count({ where: { taskId: id, type: 'SUBTASK_ACCEPTED' } })).toBe(1);
   });
+
+  it('reassigning a subtask onto a REJECTED member fails 403 and leaves the assignee untouched', async () => {
+    // Pins the ACTIVE-assignee gate of PATCH /api/subtasks/:id. The RACE that gate's
+    // conditional same-value UPDATE closes — a rejection committing between a re-read
+    // and the write under READ COMMITTED, stranding the subtask on a just-REJECTED
+    // member — is not unit-testable; taking the assignment row lock is what closes it
+    // (same rationale as POST /tasks/:id/subtasks in tasks.ts).
+    const res0 = await lead.post('/api/tasks').send({
+      title: 'Rejected reassignment',
+      departmentId: techDeptId,
+      assigneeIds: [member1Id, member2Id],
+      coordinatorId: member2Id,
+      subtasks: [{ title: 'Survivor', assigneeId: member2Id }],
+    });
+    expect(res0.status).toBe(200);
+    const id = res0.body.task.id;
+    const sub = (res0.body.task.subtasks as Array<{ id: string; title: string }>).find((s) => s.title === 'Survivor');
+    expect(sub).toBeDefined();
+
+    // member1 (plain assignee, not the coordinator) rejects their own assignment
+    const rej = await member1.post(`/api/tasks/${id}/reject`).send({ reason: 'Cannot take this on' });
+    expect(rej.status).toBe(200);
+
+    // the coordinator reassigns the subtask onto the now-REJECTED member → 403…
+    const res = await member2.patch(`/api/subtasks/${sub!.id}`).send({ assigneeId: member1Id });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toBe('Subtask assignee must be an active assignee of the parent task');
+    // …and the subtask keeps its assignee (the whole PATCH rolled back)
+    const after = await prisma.subtask.findUniqueOrThrow({ where: { id: sub!.id } });
+    expect(after.assigneeId).toBe(member2Id);
+  });
+
+  it('rejects empty-string ids at the validation boundary (assigneeId/tagIds "")', async () => {
+    // '' is falsy in JS: before the min(1) guards it skipped the ACTIVE-assignee gate's
+    // truthiness check and the write hit an FK violation (500). Now a validation-level
+    // 400 — and the subtask keeps its assignee.
+    const res0 = await lead.post('/api/tasks').send({
+      title: 'Empty id guard',
+      departmentId: techDeptId,
+      assigneeIds: [member1Id, member2Id],
+      coordinatorId: member1Id,
+    });
+    expect(res0.status).toBe(200);
+    const id = res0.body.task.id;
+    const created = await member1.post(`/api/tasks/${id}/subtasks`).send({ title: 'Kept', assigneeId: member2Id });
+    expect(created.status).toBe(200);
+    const subId = created.body.subtask.id;
+
+    const patch = await member1.patch(`/api/subtasks/${subId}`).send({ assigneeId: '' });
+    expect(patch.status).toBe(400);
+    expect(patch.body.error).toContain('Invalid user id');
+    const after = await prisma.subtask.findUniqueOrThrow({ where: { id: subId } });
+    expect(after.assigneeId).toBe(member2Id);
+
+    // POST /:id/subtasks with '' assigneeId → 400, nothing created
+    const post = await member1.post(`/api/tasks/${id}/subtasks`).send({ title: 'Bad', assigneeId: '' });
+    expect(post.status).toBe(400);
+    expect(post.body.error).toContain('Invalid user id');
+    expect(await prisma.subtask.count({ where: { taskId: id } })).toBe(1);
+
+    // tagIds items are ids too: '' previously failed as a clean in-tx 400 ('One or more
+    // tags do not exist') — now rejected at the same validation boundary for consistency
+    const tagged = await member1.post(`/api/tasks/${id}/subtasks`).send({ title: 'Bad tags', tagIds: [''] });
+    expect(tagged.status).toBe(400);
+    expect(tagged.body.error).toContain('Invalid tag id');
+  });
 });

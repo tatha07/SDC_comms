@@ -4,7 +4,7 @@ Every change to `main` passes through GitHub Actions. The short version is in `C
 
 ## CI — the quality gate (`.github/workflows/ci.yml`)
 
-CI runs on every pull request targeting `main` and on every push to `main`. It has eight jobs — two package quality gates (server, client), two end-to-end verification jobs (PostgreSQL integration tests, clean-install setup), and four security checks. Seven belong in the required-check set before merge (see Branch protection below); the eighth (Dependency Review) is fully configured but waits on a one-time repository setting (see its section below).
+CI runs on every pull request targeting `main` and on every push to `main`. It has eight jobs — two package quality gates (server, client), two end-to-end verification jobs (PostgreSQL integration tests, clean-install setup), and four security checks. Five are in the required-check set today (see Branch protection below); the other three (PostgreSQL Integration Tests, Clean-Install Setup Verification, Dependency Review) run on every pull request but are not yet in the required set (see the Dependency Review section for the remaining owner step).
 
 ### Server Quality Gate
 
@@ -77,10 +77,10 @@ GitHub-native static analysis (`javascript-typescript`) on the whole repo, on bo
 
 Runs **only on pull requests** (that is when a diff of dependencies exists). It fails the PR if the newly introduced dependencies bring vulnerabilities of severity **high or critical**, and also surfaces license information. Baseline findings in existing lockfiles are the Security Audit's job, not this one's.
 
-> **Current status — one-time owner action required.** This repository's **Dependency graph is disabled**, and it can only be enabled by the repo owner in the web UI: **Settings → Security and quality → Advanced Security → "Dependency graph" → Enable** (a consent click granting GitHub read-only access; the REST API `security_and_analysis` PATCH silently ignores the field, and the dependency submission API returns 404 "dependency graph is disabled" — verified). While the graph is off, the check **cannot pass** — it fails with an explanatory error — so it is deliberately **not in the required-check set yet**. After the owner enables it: snapshots generate automatically from the npm lockfiles on the next push/PR, the check goes green, and it should be added to the required status checks:
+> **Current status — enabled and passing; required-set membership is the remaining (optional) owner step.** The one-time dependency-graph enablement has been done: GitHub generates snapshots from the npm lockfiles automatically, and the check **passes** on pull requests (it is no longer blocked on a repository setting). It is still **not in the required-check set** — the five checks listed under Branch protection below are today's merge blockers — so the remaining owner action, if you want it enforced, is to add it (and the other non-required jobs) to the required status checks:
 >
 > ```bash
-> # add the check once the dependency graph is enabled
+> # add all eight checks to the required set (Dependency Review included)
 > gh api -X PUT repos/tatha07/SDC_comms/branches/main/protection \
 >   -f 'required_status_checks[strict]=true' \
 >   -f 'required_status_checks[checks][]=Server Quality Gate' \
@@ -95,7 +95,7 @@ Runs **only on pull requests** (that is when a diff of dependencies exists). It 
 >   -F 'allow_force_pushes=false' -F 'allow_deletions=false'
 > ```
 
-The check itself is fully configured (`fail-on-severity: high`, runtime scope by default, SHA-pinned action, `contents: read`) — nothing else needs to change to activate it.
+The check itself is fully configured (`fail-on-severity: high`, runtime scope by default, SHA-pinned action, `contents: read`) and needs no further setup to keep passing.
 
 ### Secret Scanning
 
@@ -113,7 +113,7 @@ The check itself is fully configured (`fail-on-severity: high`, runtime scope by
 
 On merge to `main` (and via manual `workflow_dispatch`), CD runs a four-stage pipeline:
 
-1. **Verify release quality** — re-runs the package gates on `main` (server: install, schema validation, generation + validation, lint, typecheck, tests, build; client: install, lint, typecheck, component tests, build). The CI-only jobs — PostgreSQL integration tests, clean-install setup verification, CodeQL, Dependency Review, history-wide secret scanning — run on the same commit via `ci.yml` (CI also fires on pushes to `main`), so CD does not duplicate them. Nothing is packaged from an unverified tree: every later stage `needs` this one.
+1. **Verify release quality** — re-runs the package gates on `main` (server: install, schema validation, generation + validation, lint, typecheck, tests, build; client: install, lint, typecheck, component tests, build). The CI-only jobs — PostgreSQL integration tests, clean-install setup verification, CodeQL, history-wide secret scanning — run on the same commit via `ci.yml` (CI also fires on pushes to `main`; Dependency Review is pull-request-only), so CD does not duplicate them. Nothing is packaged from an unverified tree: every later stage `needs` this one.
 2. **Package release artifacts** — production builds of both packages, then `scripts/validate-artifacts.mjs write`:
    - structural validation (server `dist/index.js`/`app.js` + both generated clients present and non-trivial; client `index.html` present and referencing its hashed assets, which must exist on disk),
    - a **sha256 checksum of every file** in both build outputs,
@@ -144,7 +144,7 @@ A failed gate anywhere above means **no release-ready artifact**: the package jo
 These rules are what make the gates mandatory rather than advisory:
 
 - **Pull requests only** — no direct pushes to `main`, ever.
-- **Required status checks** (exact names): `Server Quality Gate`, `Client Quality Gate`, `PostgreSQL Integration Tests`, `Clean-Install Setup Verification`, `Security Audit`, `CodeQL Security Analysis`, `Secret Scanning`. A PR is not mergeable until all are green. (`Dependency Review` is fully configured but waits on the one-time dependency-graph enablement above — add it to the required set as soon as that is done.)
+- **Required status checks** (exact names): `Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis`, `Secret Scanning`. A PR is not mergeable until all are green. (`PostgreSQL Integration Tests`, `Clean-Install Setup Verification` and `Dependency Review` also run on every PR but are not yet in the required set — the owner can add them with the command in the Dependency Review section above.)
 - **Strict up-to-date branches** — your branch must be current with `main` before merging. If `main` moved under you, run `git fetch origin && git rebase origin/main` (or merge `origin/main`), fix anything that broke, and push again; CI reruns on the new head.
 - **Enforced for admins** — admins get no bypass.
 - **Force pushes disallowed** — history on `main` cannot be rewritten.

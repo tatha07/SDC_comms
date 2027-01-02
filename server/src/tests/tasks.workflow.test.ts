@@ -310,6 +310,15 @@ describe('task workflow (end-to-end)', () => {
     expect(res.status).toBe(200);
     expect(res.body.task.coordinatorName).toBe('Manoj Member');
 
+    // empty string is NOT a user id: 400 at the validation boundary — and it must NOT
+    // silently abolish the coordinator (before the min(1) guard, '' was falsy, hit the
+    // `if (input.coordinatorId)` else-branch and CLEARED it; only explicit null may)
+    res = await lead.put(`/api/tasks/${rosterId}/coordinator`).send({ coordinatorId: '' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Invalid user id');
+    const kept = await prisma.task.findUniqueOrThrow({ where: { id: rosterId }, select: { coordinatorId: true } });
+    expect(kept.coordinatorId).toBe(member2Id);
+
     // cannot remove the coordinator before clearing it
     res = await lead.delete(`/api/tasks/${rosterId}/assignees/${member2Id}`);
     expect(res.status).toBe(409);
@@ -327,6 +336,50 @@ describe('task workflow (end-to-end)', () => {
     for (const t of ['ASSIGNED', 'COORDINATOR_SET', 'COORDINATOR_REVOKED', 'ASSIGNMENT_REMOVED']) {
       expect(types).toContain(t);
     }
+  });
+
+  it('rejects empty-string ids in task bodies at the validation boundary', async () => {
+    // '' is falsy in JS: before the min(1) guards these either silently mis-executed
+    // (coordinatorId '' was treated as "no coordinator"), degraded to a misleading
+    // downstream 400/404, or reached the DB as an FK violation (500). All must now
+    // fail validation with a 400 — before any write.
+    const base = { title: 'Empty id probe', departmentId: techDeptId, assigneeIds: [member1Id] };
+    let res = await lead.post('/api/tasks').send({ ...base, coordinatorId: '' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Invalid user id');
+    res = await lead.post('/api/tasks').send({ ...base, projectId: '' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Invalid project id');
+    res = await lead.post('/api/tasks').send({ ...base, subtasks: [{ title: 'S', assigneeId: '' }] });
+    expect(res.status).toBe(400);
+    res = await lead.post('/api/tasks').send({ ...base, assigneeIds: [''] });
+    expect(res.status).toBe(400);
+    res = await lead.post('/api/tasks').send({ ...base, tagIds: [''] });
+    expect(res.status).toBe(400);
+    // nothing was created — validation runs before any write
+    expect(await prisma.task.count({ where: { title: 'Empty id probe' } })).toBe(0);
+
+    // PATCH variants: '' departmentId previously fell into the immutability guard's
+    // MISLEADING "cannot be changed" 400; '' projectId 404'd on a nonexistent lookup
+    const editable = await lead
+      .post('/api/tasks')
+      .send({ title: 'Patch id probe', departmentId: techDeptId, assigneeIds: [member1Id] });
+    expect(editable.status).toBe(200);
+    const probeId = editable.body.task.id;
+    res = await lead.patch(`/api/tasks/${probeId}`).send({ departmentId: '' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Invalid department id');
+    res = await lead.patch(`/api/tasks/${probeId}`).send({ projectId: '' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Invalid project id');
+    res = await lead.patch(`/api/tasks/${probeId}`).send({ tagIds: [''] });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Invalid tag id');
+
+    // POST /:id/assignees with an empty-string user id
+    res = await lead.post(`/api/tasks/${probeId}/assignees`).send({ userIds: [''] });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain('Invalid user id');
   });
 
   it('lists and filters tasks', async () => {
@@ -359,6 +412,29 @@ describe('task workflow (end-to-end)', () => {
     res = await lead.get('/api/tasks');
     const updatedAts: string[] = res.body.tasks.map((t: { updatedAt: string }) => t.updatedAt);
     expect([...updatedAts].sort().reverse()).toEqual(updatedAts);
+  });
+
+  it('title search is case-insensitive on both providers', async () => {
+    // Regression guard for the SQLite/PostgreSQL divergence: SQLite LIKE is already
+    // ASCII-case-insensitive, but PostgreSQL LIKE (what Prisma generates for a plain
+    // `contains`) is case-SENSITIVE — these queries pass on the local SQLite suite and
+    // would silently find nothing in the PostgreSQL CI job without the
+    // `mode: 'insensitive'` (ILIKE) branch in GET /api/tasks.
+    const res0 = await lead.post('/api/tasks').send({
+      title: 'Q1 Website Redesign',
+      departmentId: techDeptId,
+      assigneeIds: [member1Id],
+    });
+    expect(res0.status).toBe(200);
+    const mixedId = res0.body.task.id;
+
+    let res = await lead.get('/api/tasks?q=website redesign');
+    expect(res.status).toBe(200);
+    expect(res.body.tasks.map((t: { id: string }) => t.id)).toContain(mixedId);
+
+    res = await lead.get('/api/tasks?q=WEBSITE');
+    expect(res.status).toBe(200);
+    expect(res.body.tasks.map((t: { id: string }) => t.id)).toContain(mixedId);
   });
 
   it('serves role-adaptive dashboards', async () => {

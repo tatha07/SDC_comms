@@ -123,6 +123,13 @@ describe('task discussions', () => {
       .post(`/api/tasks/${taskId}/messages`)
       .send({ body: 'reply', parentId: foreignMessage.id });
     expect(badParent.status).toBe(400);
+
+    // '' is not a message id: rejected at the validation boundary. It previously 400'd
+    // too, but only via the same-task parent lookup below — the schema-level 400 is the
+    // consistent contract for malformed ids; the lookup stays for real foreign ids.
+    const emptyParent = await member1.post(`/api/tasks/${taskId}/messages`).send({ body: 'reply', parentId: '' });
+    expect(emptyParent.status).toBe(400);
+    expect(emptyParent.body.error).toContain('Invalid parent message id');
     expect(await prisma.message.count({ where: { taskId } })).toBe(4); // nothing was added
   });
 

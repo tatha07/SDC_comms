@@ -1,77 +1,101 @@
-# Agent Working Context — READ FIRST
+# Agent Working Context — SDC Workspace
 
-You are implementing a well-scoped module of **SDC Workspace** (an internal task-management
-platform for a university Software Development Club). The repo root is
-`/home/z/my-project/SDC_comms`. Node 24 + npm are available. There is **no** PostgreSQL
-server in this sandbox — the test/demo database is an auto-derived SQLite variant of the
-identical schema; PostgreSQL remains the product database.
+Working notes for humans and AI agents contributing to **SDC Workspace** — the task-management,
+announcements and realtime-discussion platform for a software development club. Everything below
+is verified against this repository; start with `SKILL.md` at the repo root for the practical
+how-to, and treat `docs/CONTRACT.md` as the single source of truth for the API, DTOs, permission
+matrix, status machines and socket events.
 
-## Before writing any code, READ these files completely:
+## What this is
 
-1. `/home/z/my-project/SDC_comms/docs/CONTRACT.md` — the single source of truth (API, DTOs,
-   permission matrix, status machines, notification/email matrix, socket events).
-2. `/home/z/my-project/SDC_comms/docs/DECISIONS.md` — documented product assumptions.
-3. The foundation files relevant to your module (listed in your task brief).
+- **server/** — Node.js + Express + TypeScript (CommonJS), Prisma ORM, Socket.IO, cookie-session
+  auth (bcryptjs), zod validation. Product database: PostgreSQL. An auto-derived SQLite variant
+  (`server/scripts/make-sqlite-schema.mjs` → gitignored `server/prisma/schema.sqlite.prisma`) is
+  used only for the demo database and the test suite.
+- **client/** — React 18 + TypeScript + Vite (ESM), react-router-dom, socket.io-client,
+  hand-written CSS design system (no UI framework). Component tests use Vitest + React Testing
+  Library (jsdom).
+- **Roles** (server/src/lib/constants.ts): `LEAD`, `CO_LEAD`, `CORE_MEMBER`. Legacy DB aliases
+  (`DEPT_LEAD`, `DEPT_CO_LEAD`, `MEMBER`) are normalized by `normalizeRole()` at the session
+  boundary, but raw Prisma queries must include them (`LEAD_TEAM_ROLE_VALUES`). Every user belongs
+  to exactly one department; leads/co-leads are department-scoped, with identical powers.
 
-## Hard rules
+## Repo layout
 
-- TypeScript strict; CommonJS on the server (`import x from` works via esModuleInterop),
-  ESM on the client.
-- Do NOT add npm dependencies. Everything needed is installed.
-- Do NOT start long-running servers or watchers. Never run `npm run dev` or background
-  processes. Verify with `tsc --noEmit` (server: `npx tsc --noEmit`; client:
-  `npx tsc --noEmit && npx vite build`) and, when told, `npm test`.
-- Only create/modify files in YOUR manifest. Shared files are off-limits unless the brief
-  explicitly lists them.
-- No TODOs, no dead buttons, no placeholder text in finished code.
-- Every authorization rule is enforced in services/routes (backend), not only by hiding UI.
+```
+SDC_comms/
+├── SKILL.md               # practical "how to work here" (commands, gates, conventions)
+├── package.json           # root orchestrator: install-all, setup(:demo), dev(:demo), test, verify, …
+├── scripts/               # CD support: validate-artifacts.mjs (checksums + metadata), health-check.mjs
+├── docs/                  # CONTRACT.md, DECISIONS.md, ci.md (this file lives here too)
+├── server/                # Express API: src/routes, src/services, src/lib, src/sockets, src/tests
+│   ├── prisma/schema.prisma   # PostgreSQL product schema
+│   └── src/generated/         # BOTH Prisma clients — GITIGNORED, must be generated (see below)
+└── client/                # React SPA: src/pages, src/components, src/hooks.ts, src/api.ts, src/types.ts
+```
 
-## Server facts
+## The one gotcha: generated Prisma clients
 
-- Prisma client access: `import { prisma } from '../db'` (typed as any — read model
-  shapes from `server/prisma/schema.prisma`).
-- DTO serializers: `server/src/lib/serialize.ts` (userDTO, userRef, tagRef, assignmentDTO,
-  subtaskDTO, taskCardDTO).
-- Errors: `httpError(status, message)` + `aw()` wrapper from `server/src/lib/errors.ts`.
-- Auth on a request: `requireAuth(req)` from `server/src/lib/auth-middleware.ts`
-  (`req.user` is the AuthUser). Helpers there: `isLeadership` (LEAD/CO_LEAD), `isDeptLead`,
-  `canOperateInDepartment(user, departmentId)`.
-- Notifications: `notifyMany({userIds, type, title, body, taskId?, announcementId?, excludeUserId?})`
-  from `server/src/services/notifications.service.ts`; types from `server/src/lib/constants.ts`.
-- Email (ONLY on task assignment): `sendTaskAssignmentEmails(userIds, {taskTitle, taskDescription,
-  departmentName, deadline, taskId, creatorName})` from `server/src/services/email.service.ts`.
-  In tests, `setEmailMock()` + `emailLog()` verify calls.
-- Realtime: `pushToTask(taskId, event, payload)` from `server/src/services/realtime.service.ts`.
-  Event names: `SOCKET_EVENTS` in constants.ts.
-- Test harness: `server/src/tests/helpers.ts` — `app`, `resetDb()`, `seedTestUsers()`,
-  `loginAgent(email)` (supertest agent with session cookie). Vitest config env switches the
-  Prisma client to SQLite (`SDC_USE_SQLITE=1`, DATABASE_URL=file:./test.db). Run tests:
-  `cd /home/z/my-project/SDC_comms/server && npm run test` (it regenerates the SQLite schema
-  + resets test.db first). Run only your file: `npx vitest run src/tests/<file>.test.ts`.
+`server/src/generated/` (`client` = PostgreSQL, `client-test` = SQLite variant) is gitignored — a
+fresh clone has neither, and `server/src/db.ts` imports both. Nothing works until they exist:
 
-## Client facts
+```bash
+npm run setup:demo        # one command: install-all → generate BOTH clients → push + seed SQLite demo.db
+```
 
-- React 18 + Vite. Shared components exist in `client/src/components/` (Button, Badge/
-  StatusBadge/RoleBadge, Card/StatCard, Field/Input/Textarea/Select, Modal, Tabs,
-  EmptyState, Spinner/LoadingBlock, Avatar/AvatarStack, ProgressBar, TagChip/TagChips,
-  TagPicker, UserPicker, TaskCard/DeadlineChip, Toast, NotificationBell, Layout, PageHeader,
-  icons). Import them; do not re-implement.
-- Data: `api` from `client/src/api.ts`; `useData(path, deps)` from `client/src/hooks.ts`
-  (returns `{data, error, loading, refresh, setData}`); socket singleton from
-  `client/src/socket.ts` (`getSocket()`).
-- Types: `client/src/types.ts` (mirror of server DTOs).
-- Auth: `useAuth()` from `client/src/auth.tsx`.
-- CSS: design tokens + component classes are in `client/src/styles/global.css` — read it;
-  use existing classes (`.card`, `.grid`, `.list-stack`, `.filter-bar`, `.chat-*`, etc.) as
-  much as possible. You may create your own CSS file `client/src/styles/<yourpage>.css` and
-  import it from your pages. Do NOT edit global.css or shared components.
-- Toasts: `useToast()` → `push('message', 'success' | 'error' | 'default')`.
-- Date utils in `client/src/utils.ts` (fmtDate, fmtDateTime, relTime, deadlineMeta, initials).
+`npm --prefix server test` also self-prepares (`test:prepare` regenerates both clients and
+force-resets a throwaway `server/prisma/test.db`). Any fresh clone must run `generate:all`
+(or a script that runs it) before lint, typecheck, test or build.
 
-## Quality bar
+## Everyday commands (root package.json)
 
-- Handle loading + error states on every data surface. Useful empty states (EmptyState).
-- Confirm destructive actions with a Modal. No page that is only a stub.
-- `npx tsc --noEmit` must pass when you finish; run it after every few files.
-- If something in the contract is ambiguous, choose the simplest behaviour consistent with
-  the permission matrix and note it in your final message.
+| Command | What it does |
+|---|---|
+| `npm run setup:demo` | Install everything, generate both clients, push + seed `server/prisma/demo.db` (SQLite) |
+| `npm run setup` | Same but against the PostgreSQL `DATABASE_URL` (`db:push` + `db:seed`) |
+| `npm run dev` / `npm run dev:demo` | API on :3000 + Vite on :5173 (proxies `/api` + `/socket.io`); demo variant runs the API on SQLite |
+| `npm test` | Server suite (SQLite) then client component suite |
+| `npm run lint` / `npm run typecheck` | ESLint / `tsc --noEmit` for both packages |
+| `npm run verify` | lint + typecheck + both test suites + build — run before pushing |
+| `npm run build` / `npm run audit` | client build then server build / runtime `npm audit` for both packages |
+
+Per-package equivalents: `npm --prefix server run …` — `server/package.json` also defines
+`generate:all`, `test`, `test:pg`, `test:prepare`, `demo:push`, `demo:seed`, `db:push`,
+`db:seed`, `db:migrate`, `db:studio`, `dev`, `dev:demo` (plus `lint`, `typecheck`, `build`,
+`audit`); `npm --prefix client run …` — `dev`, `build`, `preview`, `test`, `lint`, `typecheck`.
+
+## Test story
+
+- **Server (default, SQLite):** `npm --prefix server test` — `test:prepare` regenerates both
+  clients and force-resets `file:./test.db`; `server/vitest.config.ts` pins `SDC_USE_SQLITE=1` +
+  `DATABASE_URL=file:./test.db` so an ambient `DATABASE_URL` can never hijack the run. Test files
+  run one at a time (`fileParallelism: false` — they share one database).
+- **Server (real PostgreSQL):** `npm --prefix server run test:pg` = `cross-env SDC_USE_SQLITE=0
+  vitest run` — needs a reachable PostgreSQL: set `DATABASE_URL` yourself and push the product
+  schema first (`npx prisma db push --schema prisma/schema.prisma`). This is what CI's
+  PostgreSQL Integration Tests job runs.
+- **Client:** `npm --prefix client test` — Vitest + React Testing Library component tests in
+  `client/src/pages/__tests__/` and `client/src/components/__tests__/` (jsdom, fetch stub).
+
+## CI/CD gates
+
+CI (`.github/workflows/ci.yml`) runs on every PR and push to `main` with eight jobs —
+`Server Quality Gate`, `Client Quality Gate`, `PostgreSQL Integration Tests`,
+`Clean-Install Setup Verification`, `Security Audit`, `CodeQL Security Analysis`,
+`Dependency Review` (PRs only), `Secret Scanning`. Branch protection currently requires five of
+them (`Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis`,
+`Secret Scanning`); the other three run on every PR but are not yet required.
+
+CD (`.github/workflows/cd.yml`) runs on pushes to `main`: verify → package (artifact
+`sdc-workspace-dist` with `deploy/metadata.json` checksums) → deployment-readiness. Deployment
+itself is a manual handoff; afterwards dispatch the workflow with a `base_url` to run the
+post-deployment health check. Details, failure triage and the exact required-check commands:
+`docs/ci.md`.
+
+## Where to read more
+
+- `SKILL.md` (repo root) — setup, commands, conventions that actually exist in this codebase.
+- `docs/CONTRACT.md` — API, DTOs, permission matrix, status machines, socket events.
+- `docs/DECISIONS.md` — documented V1 product assumptions.
+- `docs/ci.md` — CI/CD jobs, branch protection, reading a failure.
+- `CONTRIBUTING.md` / `README.md` — contribution workflow, feature and security overview.

@@ -201,10 +201,10 @@ jobs:
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
-      - name: Explain the dependency-graph precondition
+      - name: Explain a possible dependency-graph failure
         if: failure()
         run: |
-          echo "::error title=Dependency graph required::Dependency Review needs GitHub's dependency graph data for this repository. This repo has the feature DISABLED — it can only be enabled by the repo owner in the web UI (Settings → Security and quality → Advanced Security → Dependency graph → Enable); the REST API silently ignores it. Until that one-time step, this check cannot pass, which is why it is not yet in the required-check set. After enabling it: re-run this job, then add 'Dependency Review' to the required status checks (see docs/ci.md)."
+          echo "::error title=Dependency Review failed::Dependency Review needs GitHub's dependency graph data for this repository (already enabled — snapshots generate from the npm lockfiles). Check the job log above for the actual failing reason (e.g. a newly introduced dependency with a high/critical vulnerability); the graph setting can be reviewed by the repo owner under Settings → Security and quality → Advanced Security → Dependency graph. This check is not yet in the required-check set — see docs/ci.md for how to add it."
 
   secret-scan:
     name: Secret Scanning

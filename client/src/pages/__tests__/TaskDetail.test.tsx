@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { Route, Routes } from 'react-router-dom';
+import { Route, Routes, useNavigate } from 'react-router-dom';
 import React from 'react';
 import TaskDetail from '../TaskDetail';
 import { AuthProvider } from '../../auth';
@@ -15,6 +15,7 @@ import * as socketIoClient from 'socket.io-client';
 import { currentFakeSocket, type SocketIOMock } from '../../test/fakeSocket';
 import { apiRoutes, leadUser, message, renderRouted, stubFetch, taskDetail } from '../../test/harness';
 import { closeSocket } from '../../socket';
+import type { MessageDTO } from '../../types';
 
 vi.mock('socket.io-client', async () => (await import('../../test/fakeSocket')).createSocketIOMock());
 
@@ -37,6 +38,18 @@ function renderDetailPage() {
     </Routes>,
     [`/tasks/${detail.id}`],
   );
+}
+
+/** Promise with an external resolve — lets a stubbed fetch hang mid-flight. */
+function deferred<T>() {
+  let resolve!: (v: T) => void;
+  const promise = new Promise<T>((res) => { resolve = res; });
+  return { promise, resolve };
+}
+
+async function flushLater() {
+  // one macrotask ⇒ every pending promise chain of the stubbed fetch settles
+  await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 }
 
 beforeEach(() => {
@@ -168,5 +181,106 @@ describe('TaskDetail — listener hygiene + reconnect rejoin', () => {
     const rejoins = sock.emits.filter((e) => e.event === 'task:join')
       .map((e) => (e.args[0] as { taskId: string }).taskId);
     expect(rejoins).toEqual([detail.id]);
+  });
+});
+
+describe('TaskDetail — discussion tab stale-response guard (M7)', () => {
+  // Navigating task A → task B reuses this page component with a new :id.
+  // loadMessages used to have no generation guard, so a slow GET /messages for
+  // A could commit after B's and paint A's private conversation under B's
+  // title. These tests drive that race through the real router (deferred
+  // fetch stubs — the same approach useData.test.tsx uses for the hook).
+  const taskA = taskDetail({ id: 't-a', title: 'Task A — wire the decoder' });
+  const taskB = taskDetail({ id: 't-b', title: 'Task B — polish the footer' });
+  const msgA = message({ id: 'm-a', taskId: taskA.id, body: 'SECRET: task A private note' });
+  const msgB = message({ id: 'm-b', taskId: taskB.id, body: 'Task B: visible reply' });
+
+  /** Button outside the Routes that navigates — drives the :id param change. */
+  function NavButton({ to }: { to: string }) {
+    const nav = useNavigate();
+    return <button type="button" onClick={() => nav(to)}>{to}</button>;
+  }
+
+  function renderTwoTaskPage() {
+    return renderRouted(
+      <>
+        <NavButton to={`/tasks/${taskB.id}`} />
+        <Routes>
+          <Route path="/tasks/:id" element={<TaskDetail />} />
+        </Routes>
+      </>,
+      [`/tasks/${taskA.id}`],
+    );
+  }
+
+  function twoTaskRoutes(a: Promise<{ messages: MessageDTO[] }>, b: Promise<{ messages: MessageDTO[] }>) {
+    return apiRoutes(leadUser, {
+      [`GET /api/tasks/${taskA.id}`]: { task: taskA },
+      [`GET /api/tasks/${taskA.id}/messages`]: () => a,
+      [`GET /api/tasks/${taskB.id}`]: { task: taskB },
+      [`GET /api/tasks/${taskB.id}/messages`]: () => b,
+    });
+  }
+
+  /** Opens the discussion tab and waits until its request is visibly in flight. */
+  async function openDiscussion() {
+    fireEvent.click(screen.getByRole('button', { name: 'Discussion' }));
+    expect(await screen.findByText('Loading discussion…')).toBeInTheDocument();
+  }
+
+  it("drops the previous task's late messages response once the new task's discussion has loaded", async () => {
+    const a = deferred<{ messages: MessageDTO[] }>();
+    const b = deferred<{ messages: MessageDTO[] }>();
+    stubFetch(twoTaskRoutes(a.promise, b.promise));
+    renderTwoTaskPage();
+    expect(await screen.findByText(taskA.title)).toBeInTheDocument();
+
+    // open A's discussion — its messages request hangs on the deferred…
+    await openDiscussion();
+
+    // …then navigate to task B: same component, new :id; tab state resets
+    fireEvent.click(screen.getByRole('button', { name: `/tasks/${taskB.id}` }));
+    expect(await screen.findByText(taskB.title)).toBeInTheDocument();
+
+    // re-open the discussion for B — a fresh load (new generation) starts
+    await openDiscussion();
+
+    // B's response lands first…
+    await act(async () => { b.resolve({ messages: [msgB] }); });
+    expect(await screen.findByText(msgB.body)).toBeInTheDocument();
+    expect(screen.queryByText('Loading discussion…')).not.toBeInTheDocument();
+
+    // …then A's slow response arrives late and must be dropped entirely:
+    // A's private conversation can never paint under B's title
+    await act(async () => { a.resolve({ messages: [msgA] }); });
+    await flushLater();
+    expect(screen.queryByText(msgA.body)).not.toBeInTheDocument();
+    expect(screen.getByText(msgB.body)).toBeInTheDocument();
+  });
+
+  it("keeps the new task's loading state when the previous task's response lands mid-flight", async () => {
+    const a = deferred<{ messages: MessageDTO[] }>();
+    const b = deferred<{ messages: MessageDTO[] }>();
+    stubFetch(twoTaskRoutes(a.promise, b.promise));
+    renderTwoTaskPage();
+    expect(await screen.findByText(taskA.title)).toBeInTheDocument();
+    await openDiscussion();
+
+    fireEvent.click(screen.getByRole('button', { name: `/tasks/${taskB.id}` }));
+    expect(await screen.findByText(taskB.title)).toBeInTheDocument();
+    await openDiscussion();
+
+    // A's response arrives while B's is STILL pending: the superseded run must
+    // neither paint its messages nor settle the loading flag (guarded finally)
+    await act(async () => { a.resolve({ messages: [msgA] }); });
+    await flushLater();
+    expect(screen.queryByText(msgA.body)).not.toBeInTheDocument();
+    expect(screen.getByText('Loading discussion…')).toBeInTheDocument();
+
+    // B's own response then commits normally
+    await act(async () => { b.resolve({ messages: [msgB] }); });
+    expect(await screen.findByText(msgB.body)).toBeInTheDocument();
+    expect(screen.queryByText('Loading discussion…')).not.toBeInTheDocument();
+    expect(screen.queryByText(msgA.body)).not.toBeInTheDocument();
   });
 });
