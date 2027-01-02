@@ -46,7 +46,7 @@ function activityIcon(type: string) {
   if (type === 'SUBMITTED' || type === 'TASK_SUBMITTED' || type === 'ASSIGNMENT_SUBMITTED') return <Icons.send />;
   if (type === 'APPROVED' || type === 'TASK_APPROVED') return <Icons.checkCircle />;
   if (type === 'REJECTED' || type === 'ASSIGNMENT_REJECTED') return <Icons.alert />;
-  if (type === 'CHANGES_REQUESTED' || type === 'TASK_CHANGES_REQUESTED') return <Icons.alert />;
+  if (type === 'CHANGES_REQUESTED') return <Icons.alert />;
   if (type.startsWith('SUBTASK')) return <Icons.layers />;
   if (type === 'UPDATED' || type === 'TASK_UPDATED') return <Icons.edit />;
   if (type === 'DELETED' || type === 'TASK_DELETED') return <Icons.trash />;
@@ -383,6 +383,16 @@ export default function TaskDetail() {
   const [replyTo, setReplyTo] = useState<MessageDTO | null>(null);
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  // Request generation for the discussion loader (the useData pattern from
+  // hooks.ts): bumped on EVERY loadMessages run AND on navigation to a
+  // different task (the [id] reset effect below) — like useData, the bump must
+  // also happen when no new request is started, so an in-flight response for
+  // the PREVIOUS task can never commit, even if it lands before this task's
+  // discussion tab is ever opened. Only the run that owns the current
+  // generation may commit state, so a slow response for a superseded query
+  // can never resolve late and paint the previous task's private conversation
+  // under the new task's title.
+  const messagesGen = useRef(0);
 
   /* modal + inline-action state */
   const [editOpen, setEditOpen] = useState(false);
@@ -409,21 +419,34 @@ export default function TaskDetail() {
     setSending(false);
     setSubtaskNote(null);
     setSubtaskDelete(null);
+    // Invalidate any discussion request still in flight for the PREVIOUS task:
+    // without this bump it would still own the current generation and could
+    // commit its (old task's) messages after the reset above — before this
+    // task's discussion tab is opened and a fresh load supersedes it.
+    messagesGen.current++;
   }, [id]);
 
   const loadMessages = useCallback(async () => {
     if (!id) return;
+    const gen = ++messagesGen.current;
+    // The three setState calls above the await are synchronous and therefore
+    // safe unguarded; everything after the await only commits when this run
+    // still owns the current generation (see messagesGen above).
     setMessagesTried(true);
     setMessagesLoading(true);
     setMessagesError(null);
     try {
       const d = await api.get<{ messages: MessageDTO[] }>(`/api/tasks/${id}/messages`);
-      setMessages(d.messages);
+      if (gen === messagesGen.current) {
+        setMessages(d.messages);
+      }
       api.post(`/api/tasks/${id}/read`).catch(() => undefined); // mark discussion read (fire-and-forget)
     } catch (e) {
-      setMessagesError((e as Error).message || 'Could not load the discussion');
+      if (gen === messagesGen.current) {
+        setMessagesError((e as Error).message || 'Could not load the discussion');
+      }
     } finally {
-      setMessagesLoading(false);
+      if (gen === messagesGen.current) setMessagesLoading(false);
     }
   }, [id]);
 
@@ -500,7 +523,7 @@ export default function TaskDetail() {
     wantActivity && id ? `/api/tasks/${id}/activity` : null
   );
   const activity = activityData?.activity ?? [];
-  const changeActivity = activity.filter((a) => a.type === 'CHANGES_REQUESTED' || a.type === 'TASK_CHANGES_REQUESTED');
+  const changeActivity = activity.filter((a) => a.type === 'CHANGES_REQUESTED');
   const latestChangeNote = changeActivity.length > 0 ? changeActivity[changeActivity.length - 1].detail : null;
 
   const sendMessage = useCallback(async () => {

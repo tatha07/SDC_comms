@@ -148,6 +148,11 @@ describe('platform — auth, roster, tags, announcements, notifications', () => 
     const other = await lead.post('/api/announcements').send({ title: 'X', body: 'Y', departmentId: designId });
     expect(other.status).toBe(403);
     expect(other.body.error).toBe('You can only publish announcements for your own department');
+    // '' is not a department id: it previously slipped past the == null gate and 403'd
+    // with the MISLEADING "own department" message — now a validation-level 400
+    const empty = await lead.post('/api/announcements').send({ title: 'X', body: 'Y', departmentId: '' });
+    expect(empty.status).toBe(400);
+    expect(empty.body.error).toContain('Invalid department id');
     expect(await prisma.announcement.count()).toBe(0);
   });
 

@@ -8,7 +8,7 @@ The short guide to getting a change merged. Details live in `docs/ci.md`; conven
 npm run setup
 ```
 
-Installs `server/` and `client/` dependencies, generates the Prisma client, pushes the schema to your local database, and seeds demo data. See the README if you need a different database configuration (SQLite demo mode, Postgres, etc.).
+Installs `server/` and `client/` dependencies, generates both gitignored Prisma clients, pushes the schema to your local database, and seeds demo data. See the README if you need a different database configuration (SQLite demo mode, Postgres, etc.).
 
 ## The golden rule
 
@@ -18,7 +18,7 @@ Run this before every push:
 npm run verify
 ```
 
-It runs lint, typecheck, **both test suites** (73 server tests + 25 client component tests), and build across both packages — the same sequence CI runs on your pull request. If it fails locally, it will fail in CI. Fix it before pushing and save everyone the round trip.
+It runs lint, typecheck, **both test suites** (173 server tests + 55 client component tests), and build across both packages — the same sequence CI runs on your pull request. If it fails locally, it will fail in CI. Fix it before pushing and save everyone the round trip.
 
 Also keep the tree secret-free and the runtime dependencies clean:
 
@@ -38,8 +38,8 @@ CI additionally runs CodeQL analysis, dependency review of your PR's diff, and a
    - **Client Quality Gate** — install, lint, typecheck, component tests (Vitest + React Testing Library), build.
    - **Security Audit** — `npm audit --omit=dev --audit-level=high` on both packages' runtime trees.
    - **CodeQL Security Analysis** — static security analysis of the whole repo.
-   - **Dependency Review** — blocks newly introduced dependencies with high/critical vulnerabilities. Configured and running, but advisory until the repo owner enables the **Dependency graph** once in the web UI (Settings → Advanced Security — see docs/ci.md); it joins the required set right after that.
    - **Secret Scanning** — gitleaks over the full git history.
+   - **Dependency Review** — blocks newly introduced dependencies with high/critical vulnerabilities (pull requests only). The dependency graph is enabled and the check passes; it is not yet in the required set, so today the five checks above are the merge blockers (see docs/ci.md).
 5. Merge once everything is green, then delete your branch.
 
 If a check is red, open it and read the failing step's log. The steps are the local commands where possible, so you can reproduce them (`npm --prefix server run typecheck`, `npm --prefix client run test`, `npm run audit`, …). `docs/ci.md` has a longer guide to reading failures — including what to do (rotate first!) if secret scanning ever goes red.
@@ -49,7 +49,7 @@ If a check is red, open it and read the failing step's log. The steps are the lo
 `main` is protected — pull requests only:
 
 - No direct pushes and no force pushes.
-- Required checks `Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis` and `Secret Scanning` must pass before merge (`Dependency Review` joins them once the dependency graph is enabled — see docs/ci.md).
+- Required checks `Server Quality Gate`, `Client Quality Gate`, `Security Audit`, `CodeQL Security Analysis` and `Secret Scanning` must pass before merge. (`Dependency Review` also runs on every PR — the dependency graph is enabled and it passes — but it has not been added to the required set yet; see docs/ci.md.)
 - Your branch must be up to date with `main` before merging.
 - The rules apply to admins too.
 

@@ -26,7 +26,11 @@ const patchSubtaskSchema = z.object({
   title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)').optional(),
   description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
   deadline: z.union([isoDateSchema, z.null()]).optional(),
-  assigneeId: z.string().max(200, 'Invalid user id').nullish(),
+  // Id-typed fields reject the EMPTY STRING at the validation boundary: JS treats ''
+  // as falsy, so a bare max() lets it slip past every truthiness guard downstream (the
+  // ACTIVE-assignee gate here would skip its check and write an FK-violating id → 500).
+  // null/undefined keep their meaning (unassign / not sent); '' is never a valid id.
+  assigneeId: z.string().min(1, 'Invalid user id').max(200, 'Invalid user id').nullish(),
 });
 
 // PATCH /:id — coordinator or task creator. Reassignment must stay within the
@@ -46,11 +50,20 @@ router.patch('/:id', aw(async (req, res) => {
 
   await prisma.$transaction(async (tx) => {
     if (input.assigneeId) {
-      // active-assignee gate re-read inside the tx (assignment may have changed since)
-      const assignment = await tx.taskAssignment.findUnique({
-        where: { taskId_userId: { taskId: sub.taskId, userId: input.assigneeId } },
+      // ACTIVE-assignee gate enforced as a CONDITIONAL UPDATE (the repo's exactly-once
+      // pattern), not a re-read: under READ COMMITTED a plain findUnique inside the tx
+      // is still check-then-act — a concurrent rejection could commit between the read
+      // and this update, stranding the subtask on a just-REJECTED member. The same-value
+      // UPDATE takes the row lock, serializing against the in-flight reject/remove:
+      // count===0 means the assignment is no longer ACTIVE → 403 and the whole PATCH
+      // rolls back. (A rejection that waits for our lock commits AFTER us — and its
+      // null-out of the member's subtasks then covers the freshly reassigned one too,
+      // keeping the state consistent. Same rationale as POST /tasks/:id/subtasks.)
+      const still = await tx.taskAssignment.updateMany({
+        where: { taskId: sub.taskId, userId: input.assigneeId, status: 'ACTIVE' },
+        data: { status: 'ACTIVE' },
       });
-      if (!assignment || assignment.status !== 'ACTIVE') {
+      if (still.count === 0) {
         throw httpError(403, 'Subtask assignee must be an active assignee of the parent task');
       }
     }

@@ -41,7 +41,12 @@ function messageDTO(m: MessageRow) {
 
 const createSchema = z.object({
   body: z.string().min(1, 'Message body is required').max(2000, 'Message body is too long (2000 characters max)'),
-  parentId: z.string().max(100, 'Parent message id is too long').optional().nullable(),
+  // '' is not a valid message id: it previously 400'd via the same-task parent lookup
+  // below, but only incidentally and deep in the transaction — the validation-level 400
+  // is the consistent contract for malformed ids (null/undefined = root message, as
+  // before). The downstream lookup STAYS: it is what enforces same-task parenting for
+  // real ids.
+  parentId: z.string().min(1, 'Invalid parent message id').max(100, 'Parent message id is too long').optional().nullable(),
 });
 
 function escapeRegex(value: string): string {

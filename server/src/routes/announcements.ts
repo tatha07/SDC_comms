@@ -19,7 +19,10 @@ const createSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title is too long (200 characters max)'),
   body: z.string().min(1, 'Body is required').max(10_000, 'Body is too long (10000 characters max)'),
   pinned: z.boolean().optional(),
-  departmentId: z.string().max(200, 'Invalid department id').nullable().default(null),
+  // '' is not a valid department id (null = the caller chose no department): without
+  // min(1) a '' would slip past the == null gate below and surface as a MISLEADING
+  // "only your own department" 403 instead of a validation-level 400.
+  departmentId: z.string().min(1, 'Invalid department id').max(200, 'Invalid department id').nullable().default(null),
 });
 
 interface AnnouncementRow {

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { aw, httpError } from '../lib/errors';
 import { prisma } from '../db';
+import { env } from '../env';
 import { isLeadership, canOperateInDepartment } from '../lib/auth-middleware';
 import { NOTIFICATION_TYPES, SOCKET_EVENTS, TASK_STATUSES } from '../lib/constants';
 import { taskCardDTO } from '../lib/serialize';
@@ -33,6 +34,13 @@ import type { Notification as NotificationRow } from '../generated/client';
 
 const router = Router();
 
+// Id-typed request-body fields reject the EMPTY STRING at the validation boundary
+// (min(1)): JS treats '' as falsy, so without the guard it slips past every truthiness
+// check downstream — e.g. `if (input.coordinatorId)` would treat '' as "no coordinator"
+// and SILENTLY ABOLISH one, and an '' aimed at a foreign key reaches the DB as a
+// constraint violation surfacing as a 500. null/undefined keep their meanings (clear
+// the value / field not sent); '' is never a valid id. Query-string filters are
+// intentionally exempt — there an empty value legitimately means "no filter".
 const createTaskSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title is too long (200 characters max)'),
   description: z
@@ -42,19 +50,19 @@ const createTaskSchema = z.object({
     .transform((v) => v ?? ''),
   departmentId: z.string().min(1, 'Department is required').max(200, 'Invalid department id'),
   deadline: isoDateSchema.optional(),
-  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
+  tagIds: z.array(z.string().min(1, 'Invalid tag id').max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
   assigneeIds: z
-    .array(z.string().max(200, 'Invalid user id'))
+    .array(z.string().min(1, 'Invalid user id').max(200, 'Invalid user id'))
     .min(1, 'At least one assignee is required')
     .max(100, 'Too many assignees (100 max)'),
-  coordinatorId: z.string().max(200, 'Invalid user id').nullish(),
-  projectId: z.string().max(200, 'Invalid project id').nullish(),
+  coordinatorId: z.string().min(1, 'Invalid user id').max(200, 'Invalid user id').nullish(),
+  projectId: z.string().min(1, 'Invalid project id').max(200, 'Invalid project id').nullish(),
   subtasks: z
     .array(
       z.object({
         title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)'),
         description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
-        assigneeId: z.string().max(200, 'Invalid user id').nullish(),
+        assigneeId: z.string().min(1, 'Invalid user id').max(200, 'Invalid user id').nullish(),
         deadline: isoDateSchema.optional(),
       }),
     )
@@ -87,7 +95,18 @@ router.get('/', aw(async (req, res) => {
     where.status = status;
   }
   if (tagId) where.tags = { some: { tagId } };
-  if (q) where.title = { contains: q };
+  if (q) {
+    // Title search must behave IDENTICALLY on both providers. SQLite LIKE is already
+    // ASCII-case-insensitive, but PostgreSQL LIKE (what Prisma generates for a plain
+    // `contains`) is case-SENSITIVE — the same query would hit locally and silently
+    // find nothing in production. PostgreSQL therefore needs Prisma's
+    // `mode: 'insensitive'` (ILIKE); SQLite must NOT send it (its client rejects the
+    // argument). The mixed-case regression test for this runs on SQLite locally and
+    // PostgreSQL in CI.
+    where.title = env.useSqlite
+      ? { contains: q }
+      : { contains: q, mode: 'insensitive' }; // PostgreSQL ILIKE
+  }
   if (mine === '1') where.assignments = { some: { userId: user.id, status: { not: 'REJECTED' } } };
   else if (assigneeId) where.assignments = { some: { userId: assigneeId } };
   if (projectId) where.projectId = projectId;
@@ -274,9 +293,12 @@ const patchTaskSchema = z.object({
   title: z.string().min(1, 'Title is required').max(200, 'Title is too long (200 characters max)').optional(),
   description: z.string().max(10_000, 'Description is too long (10000 characters max)').optional(),
   deadline: z.union([isoDateSchema, z.null()]).optional(),
-  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
-  departmentId: z.string().max(200, 'Invalid department id').optional(),
-  projectId: z.union([z.string().max(200, 'Invalid project id'), z.null()]).optional(),
+  tagIds: z.array(z.string().min(1, 'Invalid tag id').max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
+  // Id fields: '' is not a valid id (see the createTaskSchema comment) — without min(1)
+  // a '' departmentId would fall into the immutability guard below with a MISLEADING
+  // "cannot be changed" 400, and a '' projectId would 404 on a lookup of a nonexistent id.
+  departmentId: z.string().min(1, 'Invalid department id').max(200, 'Invalid department id').optional(),
+  projectId: z.union([z.string().min(1, 'Invalid project id').max(200, 'Invalid project id'), z.null()]).optional(),
 });
 
 // PATCH /:id — creator only. tagIds replaces the whole set; deadline may be null.
@@ -358,7 +380,7 @@ router.delete('/:id', aw(async (req, res) => {
 
 const addAssigneesSchema = z.object({
   userIds: z
-    .array(z.string().max(200, 'Invalid user id'))
+    .array(z.string().min(1, 'Invalid user id').max(200, 'Invalid user id'))
     .min(1, 'At least one user id is required')
     .max(100, 'Too many users (100 max)'),
 });
@@ -454,7 +476,13 @@ router.delete('/:id/assignees/:userId', aw(async (req, res) => {
   res.json({ task: serializeDetail(fresh, user.id) });
 }));
 
-const coordinatorSchema = z.object({ coordinatorId: z.string().max(200, 'Invalid user id').nullable() });
+// coordinatorId: null ABOLISHES the coordinator — an empty string must not. Without
+// min(1) a '' would sail through the schema and then hit the falsy `if (input.coordinatorId)`
+// branch below, which clears the coordinator while the caller asked for an (invalid) id:
+// a silent state change on malformed input instead of a 400.
+const coordinatorSchema = z.object({
+  coordinatorId: z.string().min(1, 'Invalid user id').max(200, 'Invalid user id').nullable(),
+});
 
 // PUT /:id/coordinator — the original assigner OR a LEAD/CO_LEAD of the task's
 // department (they may change OR abolish — coordinatorId null — the assigner they
@@ -784,9 +812,11 @@ router.post('/:id/read', aw(async (req, res) => {
 const createSubtaskSchema = z.object({
   title: z.string().min(1, 'Subtask title is required').max(200, 'Subtask title is too long (200 characters max)'),
   description: z.string().max(10_000, 'Subtask description is too long (10000 characters max)').optional(),
-  assigneeId: z.string().max(200, 'Invalid user id').nullish(),
+  // '' would skip the ACTIVE-assignee gate's truthiness check and reach the DB as an
+  // FK violation (500) — rejected at the validation boundary instead (null = unassigned).
+  assigneeId: z.string().min(1, 'Invalid user id').max(200, 'Invalid user id').nullish(),
   deadline: isoDateSchema.optional(),
-  tagIds: z.array(z.string().max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
+  tagIds: z.array(z.string().min(1, 'Invalid tag id').max(200, 'Invalid tag id')).max(100, 'Too many tags (100 max)').optional(),
 });
 
 // POST /:id/subtasks — coordinator or task creator. The assignee must be an ACTIVE
